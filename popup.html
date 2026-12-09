@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GitHub Issue Dependency Graph</title>
+  <style>
+    body { width: 320px; margin: 0; padding: 16px; color: #1f2328; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    h1 { margin: 0 0 8px; font-size: 16px; }
+    p { color: #59636e; line-height: 1.45; }
+    label { display: block; margin: 14px 0 6px; font-weight: 600; }
+    input { width: 100%; box-sizing: border-box; border: 1px solid #d0d7de; border-radius: 6px; padding: 8px; font: inherit; }
+    button { margin-top: 10px; border: 1px solid #1f883d; border-radius: 6px; background: #1f883d; color: white; padding: 8px 10px; cursor: pointer; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    button.secondary { border-color: #d0d7de; background: #f6f8fa; color: #1f2328; margin-left: 6px; }
+    #status { min-height: 18px; margin-top: 10px; color: #116329; }
+    .note { border-top: 1px solid #d8dee4; margin-top: 14px; padding-top: 10px; font-size: 11px; }
+    a { color: #0969da; }
+  </style>
+</head>
+<body>
+  <h1>GitHub Issue Dependency Graph</h1>
+  <p>Auf GitHub-Issue-Seiten erscheint unten rechts die Schaltfläche „Abhängigkeiten“.</p>
+  <label for="token">Optionaler GitHub-Token</label>
+  <input id="token" type="password" autocomplete="off" placeholder="github_pat_…">
+  <button id="save" type="button">Token speichern</button>
+  <button id="remove" class="secondary" type="button">Entfernen</button>
+  <div id="status" role="status"></div>
+  <p class="note">Für private Repositories: Fine-grained Personal Access Token mit „Issues: Read-only“ für das betreffende Repository. Der Token wird lokal in Chrome gespeichert und nur für Aufrufe an api.github.com verwendet. Öffentliche Repositories funktionieren ohne Token.</p>
+  <script src="popup.js"></script>
+</body>
+</html>
