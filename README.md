@@ -1,8 +1,8 @@
 # GitHub Issue Dependency Graph
 
-Version 1.1.2: Das Erweiterungssymbol ist jetzt eine weiße Octocat-inspirierte Silhouette auf kräftig blauem, abgerundetem Hintergrund. Dadurch bleibt es auch in dunklen Chrome-/Ubuntu-Themes gut sichtbar.
+Version 1.1.3: Das Erweiterungssymbol ist jetzt eine weiße Octocat-inspirierte Silhouette auf kräftig blauem, abgerundetem Hintergrund. Dadurch bleibt es auch in dunklen Chrome-/Ubuntu-Themes gut sichtbar.
 
-Chrome-Erweiterung für GitHub.com. Auf einer Issue-Seite in einem Repository blendet sie unten rechts die Schaltfläche **Abhängigkeiten** ein. Beim Öffnen wird ein Graph aus beiden offiziellen GitHub-Abhängigkeitsrichtungen geladen: Issues, von denen das aktuelle Issue blockiert wird (`blocked_by`), und Issues, die durch das aktuelle Issue blockiert werden (`blocking`).
+Chrome-Erweiterung für GitHub.com. Auf einer Issue-Seite in einem Repository blendet sie unten rechts die Schaltfläche **Abhängigkeiten** ein. Die Erkennung läuft auch bei GitHubs dynamischer Navigation und nach einem verzögerten DOM-Aufbau; der Button wird erneut eingesetzt, falls GitHub den Einfügepunkt beim Rendern ersetzt. Beim Öffnen wird ein Graph aus beiden offiziellen GitHub-Abhängigkeitsrichtungen geladen: Issues, von denen das aktuelle Issue blockiert wird (`blocked_by`), und Issues, die durch das aktuelle Issue blockiert werden (`blocking`).
 
 ## Installation unter Ubuntu / Chrome
 
@@ -13,7 +13,15 @@ Chrome-Erweiterung für GitHub.com. Auf einer Issue-Seite in einem Repository bl
 5. Den entpackten Ordner `github-issue-dependency-graph` auswählen.
 6. Eine GitHub-Issue-Seite öffnen oder neu laden.
 
-## Aktualisierung von Version 1.0
+## Aktualisierung
+
+1. Den bisherigen Erweiterungsordner durch den Ordner aus diesem ZIP ersetzen.
+2. `chrome://extensions` öffnen und bei **GitHub Issue Dependency Graph** auf das Aktualisieren-Symbol klicken.
+3. Die GitHub-Seite neu laden.
+
+## Ältere Installationshinweise
+
+### Aktualisierung von Version 1.0
 
 1. Den bisherigen Erweiterungsordner durch den Ordner aus diesem ZIP ersetzen.
 2. `chrome://extensions` öffnen und bei **GitHub Issue Dependency Graph** auf das Aktualisieren-Symbol klicken.

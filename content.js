@@ -4,8 +4,8 @@
   let shadow;
   let activeRepoKey = "";
   let loadedRepoKey = "";
-  let currentUrl = location.href;
   let loading = false;
+  let loadRequestId = 0;
 
   function parseIssueUrl() {
     const match = location.pathname.match(/^\/([^/]+)\/([^/]+)\/issues\/(\d+)\/?$/);
@@ -18,7 +18,9 @@
     host = document.getElementById(HOST_ID);
     if (host) {
       shadow = host.shadowRoot;
-      return;
+      loadedRepoKey = "";
+      if (shadow) return;
+      host.remove();
     }
 
     host = document.createElement("div");
@@ -104,7 +106,9 @@
         <div class="settings-note">Private Repositories: Token über das Erweiterungssymbol in Chrome hinterlegen.</div>
       </section>
     `;
+    // Appending to <html> keeps the launcher independent from GitHub's page layout.
     document.documentElement.appendChild(host);
+    loadedRepoKey = "";
 
     shadow.getElementById("launcher").addEventListener("click", () => {
       const panel = shadow.getElementById("panel");
@@ -252,13 +256,17 @@
 
   function loadGraph() {
     const repo = parseIssueUrl();
-    if (!repo || loading) return;
+    if (!repo || !shadow || loading) return;
     loading = true;
     activeRepoKey = `${repo.owner}/${repo.name}#${repo.number}`;
+    const requestKey = activeRepoKey;
+    const requestId = ++loadRequestId;
     setStatus("Lade Abhängigkeiten von GitHub …");
     shadow.getElementById("meta").textContent = activeRepoKey;
 
     chrome.runtime.sendMessage({ type: "LOAD_DEPENDENCY_GRAPH", repo }, (response) => {
+      // Ignore late responses from an Issue page we have already navigated away from.
+      if (requestId !== loadRequestId || requestKey !== activeRepoKey || !shadow) return;
       loading = false;
       if (chrome.runtime.lastError) {
         setStatus(`Erweiterungsfehler: ${chrome.runtime.lastError.message}`, "error");
@@ -278,31 +286,54 @@
     });
   }
 
-  function checkNavigation() {
-    if (location.href === currentUrl) return;
-    currentUrl = location.href;
+  function syncPage() {
     const repo = parseIssueUrl();
     if (!repo) {
-      if (host && shadow) shadow.getElementById("panel").hidden = true;
-      activeRepoKey = "";
-      loadedRepoKey = "";
+      if (host && host.isConnected) host.remove();
+      if (activeRepoKey) {
+        activeRepoKey = "";
+        loadedRepoKey = "";
+        loading = false;
+        loadRequestId += 1;
+      }
+      host = null;
+      shadow = null;
       return;
     }
+
+    const nextKey = `${repo.owner}/${repo.name}#${repo.number}`;
+    const changedIssue = nextKey !== activeRepoKey;
+    if (changedIssue) {
+      activeRepoKey = nextKey;
+      loadedRepoKey = "";
+      loading = false;
+      loadRequestId += 1;
+    }
+
+    // GitHub replaces parts of the document during Turbo navigation. Re-create
+    // the launcher if that replacement detached our host, even if the URL did
+    // not change (the cause of the first-load/reload-only button bug).
     createHost();
-    activeRepoKey = `${repo.owner}/${repo.name}#${repo.number}`;
-    loadedRepoKey = "";
-    if (shadow.getElementById("panel").hidden === false) loadGraph();
+
+    if (changedIssue && shadow && !shadow.getElementById("panel").hidden) {
+      loadGraph();
+    }
   }
 
   function init() {
-    if (!parseIssueUrl()) return;
-    createHost();
-    activeRepoKey = `${parseIssueUrl().owner}/${parseIssueUrl().name}#${parseIssueUrl().number}`;
-    const observer = new MutationObserver(checkNavigation);
+    // Observe all GitHub pages, not just URLs that are Issues at initial load.
+    // GitHub is a SPA, so a user can navigate into an Issue without a full reload.
+    const observer = new MutationObserver(() => syncPage());
     observer.observe(document.documentElement, { childList: true, subtree: true });
-    window.addEventListener("popstate", checkNavigation);
-    document.addEventListener("turbo:load", checkNavigation);
-    document.addEventListener("pjax:complete", checkNavigation);
+
+    window.addEventListener("popstate", syncPage);
+    window.addEventListener("pageshow", syncPage);
+    window.addEventListener("hashchange", syncPage);
+    document.addEventListener("turbo:load", syncPage);
+    document.addEventListener("turbo:render", syncPage);
+    document.addEventListener("pjax:complete", syncPage);
+
+    syncPage();
   }
 
   init();
