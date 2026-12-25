@@ -8,10 +8,12 @@
     "lint": "eslint .",
     "validate:manifest": "node scripts/validate-manifest.js",
     "package": "node scripts/package-extension.js",
+    "test:e2e": "npm run package && node --test tests/e2e/*.e2e.test.js",
     "check": "npm run lint && npm run validate:manifest && npm test"
   },
   "devDependencies": {
     "eslint": "^9.0.0",
-    "jsdom": "^28.1.0"
+    "jsdom": "^28.1.0",
+    "playwright": "^1.66.1"
   }
 }
