@@ -59,4 +59,4 @@ npm install
 npm run check
 ```
 
-`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 8` und `max-depth: 3`) und anschließend die Node-Unit-Tests (`node --test tests/*.test.js`) aus.
+`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 7`, `max-depth: 3` und `max-nested-callbacks: 3`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js` und SPA-Navigation) aus.

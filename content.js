@@ -3,6 +3,7 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const DETAIL_LEGEND = "Blocker oben · blockierte Issues unten · Pfeile zeigen vom Blocker zum blockierten Issue.";
   const LIST_LEGEND = "Pfeile zeigen vom Blocker zum blockierten Issue · gestrichelte Karten sind Kontext-/externe Issues.";
+  const INITIAL_STATUS = "Öffne den Graphen, um Abhängigkeiten zu laden.";
 
   const PANEL_HTML = `
     <style>
@@ -84,7 +85,7 @@
           <button class="smallbtn" id="close" type="button" title="Schließen">Schließen</button>
         </div>
       </header>
-      <div class="status" id="status">Öffne den Graphen, um Abhängigkeiten zu laden.</div>
+      <div class="status" id="status">${INITIAL_STATUS}</div>
       <div class="viewport" id="viewport">
         <div class="canvas" id="canvas"></div>
         <section class="isolated-section" id="isolated-section" hidden>
@@ -114,12 +115,24 @@
     return shadow ? shadow.getElementById(id) : null;
   }
 
+  function clearRenderedGraph() {
+    const canvas = byId("canvas");
+    if (canvas) {
+      canvas.replaceChildren();
+      canvas.style.width = "";
+      canvas.style.height = "";
+    }
+    renderIsolatedSection();
+    setStatus(INITIAL_STATUS);
+  }
+
   function resetLoadState(nextKey) {
     activePageKey = nextKey;
     loadedPageKey = "";
     loading = false;
     loadRequestId += 1;
     lastIsolatedNodes = [];
+    if (shadow) clearRenderedGraph();
   }
 
   function updateIsolatedToggle() {
@@ -237,6 +250,24 @@
     link.style.top = `${top}px`;
   }
 
+  function appendBadge(foot, className, text) {
+    const el = document.createElement("span");
+    el.className = className;
+    el.textContent = text;
+    foot.appendChild(el);
+  }
+
+  function createCardFoot(node, rootId) {
+    const foot = document.createElement("span");
+    foot.className = "node-foot";
+    appendBadge(foot, `state ${node.isPullRequest ? "pr" : node.state}`, stateLabel(node));
+
+    const badgeText = contextBadgeLabel(node);
+    if (badgeText) appendBadge(foot, "badge", badgeText);
+    if (rootId && node.id === rootId) appendBadge(foot, "node-id", "AKTUELL");
+    return foot;
+  }
+
   function makeNodeCard(node, left, top, rootId, isStatic) {
     const link = document.createElement("a");
     link.className = "node";
@@ -254,28 +285,7 @@
     titleEl.className = "node-title";
     titleEl.textContent = node.title;
 
-    const foot = document.createElement("span");
-    foot.className = "node-foot";
-    const state = document.createElement("span");
-    state.className = `state ${node.isPullRequest ? "pr" : node.state}`;
-    state.textContent = stateLabel(node);
-    foot.appendChild(state);
-
-    const badgeText = contextBadgeLabel(node);
-    if (badgeText) {
-      const badge = document.createElement("span");
-      badge.className = "badge";
-      badge.textContent = badgeText;
-      foot.appendChild(badge);
-    }
-    if (rootId && node.id === rootId) {
-      const current = document.createElement("span");
-      current.className = "node-id";
-      current.textContent = "AKTUELL";
-      foot.appendChild(current);
-    }
-
-    link.append(idEl, titleEl, foot);
+    link.append(idEl, titleEl, createCardFoot(node, rootId));
     return link;
   }
 
@@ -342,6 +352,13 @@
     }
   }
 
+  function syncListIsolated(isList, isolatedNodes) {
+    if (!isList) return;
+    lastIsolatedNodes = isolatedNodes || [];
+    updateIsolatedToggle();
+    renderIsolatedSection();
+  }
+
   function renderGraph(data) {
     const canvas = byId("canvas");
     canvas.replaceChildren();
@@ -349,11 +366,7 @@
     const edges = data.edges || [];
     const isList = data.mode === "list";
 
-    if (isList) {
-      lastIsolatedNodes = data.isolatedNodes || [];
-      updateIsolatedToggle();
-      renderIsolatedSection();
-    }
+    syncListIsolated(isList, data.isolatedNodes);
 
     const emptyMessage = emptyMessageFor(isList, nodes, edges);
     if (emptyMessage) {
@@ -437,9 +450,9 @@
 
   function removeHost() {
     if (host && host.isConnected) host.remove();
-    if (activePageKey) resetLoadState("");
     host = null;
     shadow = null;
+    if (activePageKey) resetLoadState("");
   }
 
   function syncPage() {
