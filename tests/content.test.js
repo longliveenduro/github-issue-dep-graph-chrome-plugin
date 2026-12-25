@@ -449,3 +449,254 @@ test("displays REST-Fallback status with tooltip reason and clears tooltip on ne
   assert.match(env.byId("status").textContent, /· Modus: GraphQL-Batch$/);
   assert.equal(env.byId("status").title, "");
 });
+
+function setViewportSize(viewport, width, height) {
+  Object.defineProperty(viewport, "clientWidth", { value: width, configurable: true });
+  Object.defineProperty(viewport, "clientHeight", { value: height, configurable: true });
+}
+
+function getCard(env, id) {
+  return env.byId("canvas").querySelector(`a.node[data-node-id="${id}"]`);
+}
+
+function getEdge(env, key) {
+  return env.byId("canvas").querySelector(`path.edge[data-edge-key="${key}"]`);
+}
+
+function sampleChainListResponse() {
+  return makeListResponse({
+    nodes: [makeNode(1), makeNode(2), makeNode(3), makeNode(4), makeNode(5), makeNode(6)],
+    edges: [
+      { from: "octocat/hello-world#1", to: "octocat/hello-world#2" },
+      { from: "octocat/hello-world#2", to: "octocat/hello-world#3" },
+      { from: "octocat/hello-world#3", to: "octocat/hello-world#4" },
+      { from: "octocat/hello-world#5", to: "octocat/hello-world#6" }
+    ],
+    isolatedNodes: [makeNode(99)]
+  });
+}
+
+function clickButtonRepeatedly(btn, times) {
+  for (let i = 0; i < times; i += 1) btn.click();
+}
+
+test("zoom controls stay disabled before load and on empty state, step/reset/bound cleanly, and reset on reload", (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+
+  assert.equal(env.byId("zoom-out").disabled, true);
+  assert.equal(env.byId("zoom-reset").disabled, true);
+  assert.equal(env.byId("zoom-in").disabled, true);
+  assert.equal(env.byId("zoom-fit").disabled, true);
+
+  env.byId("launcher").click();
+  env.pendingRequests[0].respond(sampleConnectedListResponse());
+
+  assert.equal(env.byId("zoom-reset").textContent, "100%");
+  assert.equal(env.byId("zoom-out").disabled, false);
+  assert.equal(env.byId("zoom-in").disabled, false);
+  assert.equal(env.byId("canvas").style.transform, "scale(1)");
+  const baseWidth = Number.parseFloat(env.byId("canvas").style.width);
+  assert.equal(env.byId("canvas-stage").style.width, `${Math.round(baseWidth)}px`);
+
+  env.byId("zoom-in").click();
+  assert.equal(env.byId("zoom-reset").textContent, "125%");
+  assert.equal(env.byId("canvas").style.transform, "scale(1.25)");
+  assert.equal(env.byId("canvas-stage").style.width, `${Math.round(baseWidth * 1.25)}px`);
+
+  clickButtonRepeatedly(env.byId("zoom-in"), 5);
+  assert.equal(env.byId("zoom-reset").textContent, "200%");
+  assert.equal(env.byId("zoom-in").disabled, true);
+
+  env.byId("zoom-reset").click();
+  assert.equal(env.byId("zoom-reset").textContent, "100%");
+  assert.equal(env.byId("zoom-in").disabled, false);
+
+  clickButtonRepeatedly(env.byId("zoom-out"), 6);
+  assert.equal(env.byId("zoom-reset").textContent, "25%");
+  assert.equal(env.byId("zoom-out").disabled, true);
+
+  env.byId("reload").click();
+  env.pendingRequests[1].respond(makeListResponse({ nodes: [], edges: [] }));
+  assert.equal(env.byId("zoom-reset").textContent, "100%");
+  assert.equal(env.byId("zoom-out").disabled, true);
+  assert.equal(env.byId("zoom-fit").disabled, true);
+  assert.equal(env.byId("viewport").classList.contains("pannable"), false);
+});
+
+test("fit-to-view scales large graphs down, caps small graphs at 100%, and resets scroll", (t) => {
+  const detailEnv = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues/42"
+  });
+  detailEnv.byId("launcher").click();
+  detailEnv.pendingRequests[0].respond(makeDetailResponse({
+    rootId: "octocat/hello-world#42",
+    nodes: [
+      makeNode(1, { depth: -1 }),
+      makeNode(2, { depth: -1 }),
+      makeNode(3, { depth: -1 }),
+      makeNode(4, { depth: -1 }),
+      makeNode(5, { depth: -1 }),
+      makeNode(42, { depth: 0 })
+    ],
+    edges: [{ from: "octocat/hello-world#1", to: "octocat/hello-world#42" }]
+  }));
+
+  const viewport = detailEnv.byId("viewport");
+  setViewportSize(viewport, 532, 400);
+  viewport.scrollLeft = 180;
+  viewport.scrollTop = 90;
+  detailEnv.byId("zoom-fit").click();
+
+  const graphW = Number.parseFloat(detailEnv.byId("canvas").style.width);
+  const expected = Math.round(Math.min(500 / graphW, 1) * 100);
+  assert.equal(detailEnv.byId("zoom-reset").textContent, `${expected}%`);
+  assert.ok(expected < 100);
+  assert.equal(viewport.scrollLeft, 0);
+  assert.equal(viewport.scrollTop, 0);
+
+  setViewportSize(viewport, 3000, 2000);
+  detailEnv.byId("zoom-fit").click();
+  assert.equal(detailEnv.byId("zoom-reset").textContent, "100%");
+});
+
+test("wheel zoom requires Ctrl or Cmd modifier and leaves plain wheel events untouched", (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  env.pendingRequests[0].respond(sampleConnectedListResponse());
+
+  const viewport = env.byId("viewport");
+  setViewportSize(viewport, 600, 400);
+
+  const plainWheel = new env.window.WheelEvent("wheel", { deltaY: -120, cancelable: true, bubbles: true });
+  viewport.dispatchEvent(plainWheel);
+  assert.equal(plainWheel.defaultPrevented, false);
+  assert.equal(env.byId("zoom-reset").textContent, "100%");
+
+  const ctrlWheel = new env.window.WheelEvent("wheel", {
+    deltaY: -120,
+    ctrlKey: true,
+    cancelable: true,
+    bubbles: true
+  });
+  viewport.dispatchEvent(ctrlWheel);
+  assert.equal(ctrlWheel.defaultPrevented, true);
+  assert.equal(env.byId("zoom-reset").textContent, "110%");
+
+  const metaWheel = new env.window.WheelEvent("wheel", {
+    deltaY: 120,
+    metaKey: true,
+    cancelable: true,
+    bubbles: true
+  });
+  viewport.dispatchEvent(metaWheel);
+  assert.equal(metaWheel.defaultPrevented, true);
+  assert.equal(env.byId("zoom-reset").textContent, "100%");
+});
+
+test("drag-panning scrolls viewport, suppresses click after drag, ignores jitter and isolated section", (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  env.pendingRequests[0].respond(sampleChainListResponse());
+  env.byId("toggle-isolated").click();
+
+  const viewport = env.byId("viewport");
+  const card = getCard(env, "octocat/hello-world#1");
+  assert.equal(card.draggable, false);
+  assert.equal(viewport.classList.contains("pannable"), true);
+
+  viewport.scrollLeft = 100;
+  viewport.scrollTop = 80;
+  card.dispatchEvent(new env.window.MouseEvent("mousedown", { button: 0, clientX: 200, clientY: 150, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mousemove", { clientX: 160, clientY: 130, bubbles: true }));
+  assert.equal(viewport.classList.contains("panning"), true);
+  assert.equal(viewport.scrollLeft, 140);
+  assert.equal(viewport.scrollTop, 100);
+  env.window.dispatchEvent(new env.window.MouseEvent("mouseup", { bubbles: true }));
+  assert.equal(viewport.classList.contains("panning"), false);
+
+  const suppressedClick = new env.window.MouseEvent("click", { bubbles: true, cancelable: true });
+  card.dispatchEvent(suppressedClick);
+  assert.equal(suppressedClick.defaultPrevented, true);
+
+  card.dispatchEvent(new env.window.MouseEvent("mousedown", { button: 0, clientX: 200, clientY: 150, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mousemove", { clientX: 202, clientY: 152, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mouseup", { bubbles: true }));
+  const allowedClick = new env.window.MouseEvent("click", { bubbles: true, cancelable: true });
+  card.dispatchEvent(allowedClick);
+  assert.equal(allowedClick.defaultPrevented, false);
+
+  const isolatedCard = env.byId("isolated-grid").querySelector("a.node.static");
+  isolatedCard.dispatchEvent(new env.window.MouseEvent("mousedown", { button: 0, clientX: 200, clientY: 150, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mousemove", { clientX: 100, clientY: 50, bubbles: true }));
+  assert.equal(viewport.scrollLeft, 140);
+  assert.equal(viewport.classList.contains("panning"), false);
+  env.window.dispatchEvent(new env.window.MouseEvent("mouseup", { bubbles: true }));
+});
+
+test("hover and focus highlight full transitive paths, keep isolated unaffected, and clear on leave or Escape", (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  env.pendingRequests[0].respond(sampleChainListResponse());
+  env.byId("toggle-isolated").click();
+
+  const card2Title = getCard(env, "octocat/hello-world#2").querySelector(".node-title");
+  card2Title.dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  assert.equal(getCard(env, "octocat/hello-world#1").classList.contains("hl-in"), true);
+  assert.equal(getCard(env, "octocat/hello-world#2").classList.contains("hl-active"), true);
+  assert.equal(getCard(env, "octocat/hello-world#3").classList.contains("hl-out"), true);
+  assert.equal(getCard(env, "octocat/hello-world#4").classList.contains("hl-out"), true);
+  assert.equal(getCard(env, "octocat/hello-world#5").classList.contains("hl-dim"), true);
+
+  assert.equal(getEdge(env, "octocat/hello-world#1->octocat/hello-world#2").getAttribute("marker-end"), "url(#gh-dep-arrow-in)");
+  assert.equal(getEdge(env, "octocat/hello-world#2->octocat/hello-world#3").getAttribute("marker-end"), "url(#gh-dep-arrow-out)");
+  assert.equal(getEdge(env, "octocat/hello-world#3->octocat/hello-world#4").getAttribute("marker-end"), "url(#gh-dep-arrow-out)");
+  assert.equal(getEdge(env, "octocat/hello-world#5->octocat/hello-world#6").classList.contains("hl-dim"), true);
+
+  const isolatedCard = env.byId("isolated-grid").querySelector("a.node.static");
+  assert.equal(isolatedCard.classList.contains("hl-dim"), false);
+
+  env.byId("canvas").dispatchEvent(new env.window.MouseEvent("mouseleave", { bubbles: false }));
+  assert.equal(getCard(env, "octocat/hello-world#2").classList.contains("hl-active"), false);
+  assert.equal(getEdge(env, "octocat/hello-world#1->octocat/hello-world#2").getAttribute("marker-end"), "url(#gh-dep-arrow)");
+
+  const card3 = getCard(env, "octocat/hello-world#3");
+  card3.dispatchEvent(new env.window.FocusEvent("focusin", { bubbles: true }));
+  assert.equal(getCard(env, "octocat/hello-world#1").classList.contains("hl-in"), true);
+  assert.equal(getCard(env, "octocat/hello-world#3").classList.contains("hl-active"), true);
+  assert.equal(getCard(env, "octocat/hello-world#4").classList.contains("hl-out"), true);
+
+  getCard(env, "octocat/hello-world#5").dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  assert.equal(getCard(env, "octocat/hello-world#5").classList.contains("hl-active"), true);
+  env.byId("canvas").dispatchEvent(new env.window.MouseEvent("mouseleave", { bubbles: false }));
+  assert.equal(getCard(env, "octocat/hello-world#3").classList.contains("hl-active"), true);
+
+  card3.dispatchEvent(new env.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(getCard(env, "octocat/hello-world#3").classList.contains("hl-active"), false);
+});
+
+test("syncs panel data-theme with GitHub html[data-color-mode] live", async (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues/42"
+  });
+  assert.equal(env.byId("panel").getAttribute("data-theme"), null);
+
+  env.document.documentElement.setAttribute("data-color-mode", "dark");
+  await env.flushAll();
+  assert.equal(env.byId("panel").getAttribute("data-theme"), "dark");
+
+  env.document.documentElement.setAttribute("data-color-mode", "light");
+  await env.flushAll();
+  assert.equal(env.byId("panel").getAttribute("data-theme"), "light");
+
+  env.document.documentElement.setAttribute("data-color-mode", "auto");
+  await env.flushAll();
+  assert.equal(env.byId("panel").getAttribute("data-theme"), null);
+});

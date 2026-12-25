@@ -10,6 +10,7 @@ const WINDOW_EVENTS = new Set(["popstate", "pageshow", "hashchange"]);
 const SCRIPT_FILES = [
   "lib/url-parser.js",
   "lib/graph-layout.js",
+  "lib/graph-interaction.js",
   "content.js"
 ];
 
