@@ -25,7 +25,7 @@
   <button id="save" type="button">Token speichern</button>
   <button id="remove" class="secondary" type="button">Entfernen</button>
   <div id="status" role="status"></div>
-  <p class="note">Für private Repositories: Fine-grained Personal Access Token mit „Issues: Read-only“ für das betreffende Repository. Der Token wird lokal in Chrome gespeichert und nur für Aufrufe an api.github.com verwendet. Öffentliche Repositories funktionieren ohne Token.</p>
+  <p class="note">Für private Repositories: Fine-grained Personal Access Token mit „Issues: Read-only“ für das betreffende Repository. Ein hinterlegter Token aktiviert außerdem auf öffentlichen und privaten Repositories den schnelleren GraphQL-Batch-Lademodus. Der Token wird lokal in Chrome gespeichert und nur für Aufrufe an api.github.com verwendet. Öffentliche Repositories funktionieren ohne Token über REST.</p>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ export default [
       sourceType: "script"
     },
     rules: {
-      complexity: ["error", { max: 7 }],
+      complexity: ["error", { max: 6 }],
       "max-depth": ["error", 3],
       "max-nested-callbacks": ["error", 3],
       "no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],
@@ -33,6 +33,7 @@ export default [
         console: "readonly",
         GhDepGraphUrl: "readonly",
         GhDepGraphApi: "readonly",
+        GhDepGraphGraphql: "readonly",
         GhDepGraphBuilder: "readonly",
         GhDepGraphLayout: "readonly"
       }
@@ -49,6 +50,7 @@ export default [
         globalThis: "readonly",
         GhDepGraphUrl: "readonly",
         GhDepGraphApi: "readonly",
+        GhDepGraphGraphql: "readonly",
         GhDepGraphBuilder: "readonly"
       }
     }

@@ -1,0 +1,291 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  GRAPHQL_ENDPOINT,
+  buildRepoIssuesQuery,
+  buildSearchIssuesQuery,
+  buildDetailRootQuery,
+  buildBatchDependenciesQuery,
+  buildNodeDependencyPageQuery,
+  findFatalGraphqlError,
+  postGraphql,
+  statesForFilter,
+  normalizeGraphqlState,
+  mapGraphqlSummary,
+  mapGraphqlIssueToRaw,
+  isGraphqlIssueNode,
+  fetchRepoIssuesGraphql,
+  fetchSearchIssuesGraphql,
+  fetchDetailRootGraphql,
+  fetchBatchDependenciesGraphql,
+  fetchNodeDependencyPagesGraphql
+} = require("../lib/github-graphql.js");
+
+function makeGqlIssue(owner, repo, number, extras) {
+  return Object.assign({
+    __typename: "Issue",
+    id: `I_${owner}_${repo}_${number}`,
+    number,
+    title: `Issue ${number}`,
+    state: "OPEN",
+    url: `https://github.com/${owner}/${repo}/issues/${number}`,
+    repository: { name: repo, owner: { login: owner } }
+  }, extras || {});
+}
+
+function makeConnection(nodes, hasNextPage, endCursor, extra) {
+  return Object.assign({
+    pageInfo: { hasNextPage: Boolean(hasNextPage), endCursor: endCursor || null },
+    nodes
+  }, extra || {});
+}
+
+function jsonResponse(body, status, headers) {
+  return new Response(JSON.stringify(body), {
+    status: status || 200,
+    headers: Object.assign({ "Content-Type": "application/json" }, headers || {})
+  });
+}
+
+function createGraphqlMock(handler) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    const call = { url, method: init && init.method, headers: init && init.headers, body };
+    calls.push(call);
+    return handler(call, calls.length - 1);
+  };
+  return { calls, fetchImpl };
+}
+
+test("GraphQL query builders expose required variables, fragments, and reject invalid directions", () => {
+  const repoQuery = buildRepoIssuesQuery();
+  assert.match(repoQuery, /\$owner: String!/);
+  assert.match(repoQuery, /\$states: \[IssueState!\]/);
+  assert.match(repoQuery, /fragment IssueCoreFields on Issue/);
+  assert.match(repoQuery, /fragment IssueSummaryFields on Issue/);
+
+  const searchQuery = buildSearchIssuesQuery();
+  assert.match(searchQuery, /type: ISSUE_ADVANCED/);
+  assert.match(searchQuery, /\.\.\. on Issue/);
+  assert.match(searchQuery, /issueDependenciesSummary/);
+
+  const detailQuery = buildDetailRootQuery();
+  assert.match(detailQuery, /issue\(number: \$number\)/);
+  assert.match(detailQuery, /blockedBy\(first: \$depFirst\)/);
+  assert.match(detailQuery, /blocking\(first: \$depFirst\)/);
+
+  const blockedOnly = buildBatchDependenciesQuery("blockedBy");
+  assert.match(blockedOnly, /blockedBy\(first: \$depFirst\)/);
+  assert.doesNotMatch(blockedOnly, /blocking\(first: \$depFirst\)/);
+
+  const blockingOnly = buildBatchDependenciesQuery("blocking");
+  assert.match(blockingOnly, /blocking\(first: \$depFirst\)/);
+  assert.doesNotMatch(blockingOnly, /blockedBy\(first: \$depFirst\)/);
+
+  const both = buildBatchDependenciesQuery("both");
+  assert.match(both, /blockedBy\(first: \$depFirst\)/);
+  assert.match(both, /blocking\(first: \$depFirst\)/);
+  assert.throws(() => buildBatchDependenciesQuery("invalid"), /Richtung/);
+
+  assert.match(buildNodeDependencyPageQuery("blockedBy"), /node\(id: \$id\)/);
+  assert.match(buildNodeDependencyPageQuery("blocking"), /blocking\(first: \$first, after: \$after\)/);
+  assert.throws(() => buildNodeDependencyPageQuery("both"), /richtung/i);
+});
+
+test("GraphQL mapping helpers normalize states, summaries, issues, and filter non-issue nodes", () => {
+  assert.deepEqual(statesForFilter("open"), ["OPEN"]);
+  assert.deepEqual(statesForFilter("closed"), ["CLOSED"]);
+  assert.deepEqual(statesForFilter("all"), ["OPEN", "CLOSED"]);
+  assert.deepEqual(statesForFilter("unknown"), ["OPEN"]);
+
+  assert.equal(normalizeGraphqlState("CLOSED"), "closed");
+  assert.equal(normalizeGraphqlState("OPEN"), "open");
+  assert.equal(normalizeGraphqlState(null), "open");
+
+  assert.equal(mapGraphqlSummary(null), null);
+  assert.deepEqual(
+    mapGraphqlSummary({ blockedBy: 1, totalBlockedBy: 2, blocking: 3, totalBlocking: 4 }),
+    { blocked_by: 1, total_blocked_by: 2, blocking: 3, total_blocking: 4 }
+  );
+
+  const raw = mapGraphqlIssueToRaw(makeGqlIssue("o", "r", 7, {
+    state: "CLOSED",
+    issueDependenciesSummary: { blockedBy: 0, totalBlockedBy: 1, blocking: 1, totalBlocking: 1 }
+  }));
+  assert.equal(raw.graphqlId, "I_o_r_7");
+  assert.equal(raw.state, "closed");
+  assert.equal(raw.repository_url, "https://api.github.com/repos/o/r");
+  assert.equal(raw.pull_request, null);
+  assert.equal(raw.issue_dependencies_summary.total_blocked_by, 1);
+
+  const fallbackRaw = mapGraphqlIssueToRaw({ number: 9, title: "Fallback" }, { owner: "a", name: "b" });
+  assert.equal(fallbackRaw.repository_url, "https://api.github.com/repos/a/b");
+  assert.equal(fallbackRaw.html_url, "https://github.com/a/b/issues/9");
+
+  assert.equal(isGraphqlIssueNode(null), false);
+  assert.equal(isGraphqlIssueNode({ __typename: "PullRequest", number: 5 }), false);
+  assert.equal(isGraphqlIssueNode({ __typename: "Issue", number: 5 }), true);
+  assert.equal(isGraphqlIssueNode({ number: 5 }), true);
+});
+
+test("postGraphql validates token, sends bearer POST, and handles HTTP status errors", async () => {
+  await assert.rejects(() => postGraphql("query { viewer { login } }", {}, ""), /Token/);
+
+  const okMock = createGraphqlMock(() => jsonResponse({ data: { ok: true } }));
+  const data = await postGraphql("query { ok }", { x: 1 }, "secret", okMock.fetchImpl);
+  assert.deepEqual(data, { ok: true });
+  assert.equal(okMock.calls[0].url, GRAPHQL_ENDPOINT);
+  assert.equal(okMock.calls[0].method, "POST");
+  assert.equal(okMock.calls[0].headers.Authorization, "Bearer secret");
+  assert.deepEqual(okMock.calls[0].body.variables, { x: 1 });
+
+  const authMock = createGraphqlMock(() => jsonResponse({ message: "Bad credentials" }, 401));
+  await assert.rejects(
+    () => postGraphql("query { ok }", {}, "bad", authMock.fetchImpl),
+    (err) => err.status === 401 && err.isAuthError === true
+  );
+
+  const limitMock = createGraphqlMock(() => jsonResponse({}, 403, { "X-RateLimit-Remaining": "0" }));
+  await assert.rejects(() => postGraphql("query { ok }", {}, "tok", limitMock.fetchImpl), /API-Limit/);
+
+  const serverMock = createGraphqlMock(() => jsonResponse({}, 500));
+  await assert.rejects(() => postGraphql("query { ok }", {}, "tok", serverMock.fetchImpl), /500/);
+
+  const invalidBodyMock = createGraphqlMock(() => jsonResponse(null, 200));
+  await assert.rejects(() => postGraphql("query { ok }", {}, "tok", invalidBodyMock.fetchImpl), /Ungültige/);
+});
+
+test("findFatalGraphqlError distinguishes fatal errors from partial indexed node errors", () => {
+  assert.equal(findFatalGraphqlError({ data: { nodes: [] } }), null);
+  assert.equal(findFatalGraphqlError({ data: null, errors: [{ type: "NOT_FOUND", message: "missing" }] }).type, "NOT_FOUND");
+  assert.equal(
+    findFatalGraphqlError({ data: { nodes: [null] }, errors: [{ type: "RATE_LIMITED", message: "limited" }] }).type,
+    "RATE_LIMITED"
+  );
+  assert.equal(
+    findFatalGraphqlError({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"] }] }).type,
+    "NOT_FOUND"
+  );
+  assert.equal(
+    findFatalGraphqlError({
+      data: { nodes: [null] },
+      errors: [
+        { type: "NOT_FOUND", path: ["nodes", 0], message: "missing node" },
+        { type: "FORBIDDEN", path: ["nodes", 1], message: "private cross-repo" }
+      ]
+    }),
+    null
+  );
+});
+
+test("fetchRepoIssuesGraphql paginates by cursor and detects truncation", async () => {
+  const mock = createGraphqlMock((call, idx) => {
+    if (idx === 0) {
+      assert.equal(call.body.variables.after, null);
+      return jsonResponse({
+        data: {
+          repository: {
+            issues: makeConnection([makeGqlIssue("o", "r", 1)], true, "c1", { totalCount: 3 })
+          }
+        }
+      });
+    }
+    assert.equal(call.body.variables.after, "c1");
+    return jsonResponse({
+      data: {
+        repository: {
+          issues: makeConnection([makeGqlIssue("o", "r", 2)], true, "c2", { totalCount: 3 })
+        }
+      }
+    });
+  });
+
+  const result = await fetchRepoIssuesGraphql("o", "r", "open", "tok", {
+    fetchImpl: mock.fetchImpl,
+    maxPages: 2,
+    maxItems: 10
+  });
+  assert.deepEqual(result.issues.map((item) => item.number), [1, 2]);
+  assert.equal(result.truncated, true);
+  assert.equal(mock.calls.length, 2);
+});
+
+test("fetchSearchIssuesGraphql filters pull requests and checks issueCount truncation", async () => {
+  const mock = createGraphqlMock(() => jsonResponse({
+    data: {
+      search: makeConnection([
+        makeGqlIssue("o", "r", 10),
+        { __typename: "PullRequest", number: 11 }
+      ], false, "c1", { issueCount: 4 })
+    }
+  }));
+
+  const result = await fetchSearchIssuesGraphql("repo:o/r is:issue", "tok", {
+    fetchImpl: mock.fetchImpl,
+    maxPages: 2,
+    maxItems: 10
+  });
+  assert.deepEqual(result.issues.map((item) => item.number), [10]);
+  assert.equal(result.truncated, true);
+});
+
+test("fetchDetailRootGraphql, fetchBatchDependenciesGraphql, and fetchNodeDependencyPagesGraphql handle empty, partial, and multi-page results", async () => {
+  const emptyBatch = await fetchBatchDependenciesGraphql([], "both", "tok");
+  assert.deepEqual(emptyBatch, []);
+
+  const mock = createGraphqlMock((call) => {
+    if (call.body.query.includes("DetailRootIssue")) {
+      return jsonResponse({
+        data: {
+          repository: {
+            issue: makeGqlIssue("o", "r", 1, {
+              blockedBy: makeConnection([makeGqlIssue("o", "r", 2)], false, null),
+              blocking: makeConnection([], false, null)
+            })
+          }
+        }
+      });
+    }
+    if (call.body.query.includes("BatchIssueDependencies")) {
+      return jsonResponse({
+        data: {
+          nodes: [
+            null,
+            makeGqlIssue("o", "r", 2, {
+              blockedBy: makeConnection([makeGqlIssue("o", "r", 3)], true, "p2")
+            })
+          ]
+        },
+        errors: [{ type: "FORBIDDEN", path: ["nodes", 0], message: "denied" }]
+      });
+    }
+    return jsonResponse({
+      data: {
+        node: {
+          id: "I_o_r_2",
+          blockedBy: makeConnection([makeGqlIssue("o", "r", 4)], true, "p3")
+        }
+      }
+    });
+  });
+
+  const root = await fetchDetailRootGraphql("o", "r", 1, "tok", { fetchImpl: mock.fetchImpl });
+  assert.equal(root.issue.number, 1);
+  assert.deepEqual(root.blockedBy.items.map((item) => item.number), [2]);
+
+  const batch = await fetchBatchDependenciesGraphql(["missing", "I_o_r_2"], "blockedBy", "tok", {
+    fetchImpl: mock.fetchImpl
+  });
+  assert.equal(batch.length, 1);
+  assert.equal(batch[0].issue.number, 2);
+  assert.equal(batch[0].blocking.items.length, 0);
+
+  const paged = await fetchNodeDependencyPagesGraphql("I_o_r_2", "blockedBy", "p2", "tok", {
+    fetchImpl: mock.fetchImpl,
+    maxPages: 1
+  });
+  assert.deepEqual(paged.items.map((item) => item.number), [4]);
+  assert.equal(paged.pagesUsed, 1);
+  assert.equal(paged.truncated, true);
+});

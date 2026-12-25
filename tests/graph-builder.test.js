@@ -2,9 +2,14 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { mapApiError } = require("../lib/github-api.js");
 const {
+  GRAPHQL_LIST_MAX_PAGES,
+  GRAPHQL_LIST_MAX_ISSUES,
+  GRAPHQL_LIST_MAX_BATCH_REQUESTS,
+  GRAPHQL_LIST_MAX_NODES,
   buildDependencyGraph,
   buildListDependencyGraph
 } = require("../lib/graph-builder.js");
+const { GRAPHQL_ENDPOINT } = require("../lib/github-graphql.js");
 
 function makeIssue(owner, repo, number, extras) {
   return Object.assign({
@@ -208,4 +213,240 @@ test("buildListDependencyGraph marks truncated when maxNodes cap prevents adding
   assert.equal(graph.truncated, true);
   assert.equal(graph.nodes.length, 2);
   assert.equal(graph.edges.length, 1);
+});
+
+function makeGqlIssue(owner, repo, number, extras) {
+  return Object.assign({
+    __typename: "Issue",
+    id: `I_${owner}_${repo}_${number}`,
+    number,
+    title: `Issue ${number}`,
+    state: "OPEN",
+    url: `https://github.com/${owner}/${repo}/issues/${number}`,
+    repository: { name: repo, owner: { login: owner } }
+  }, extras || {});
+}
+
+function makeGqlSummary(blockedBy, totalBlockedBy, blocking, totalBlocking) {
+  return { blockedBy, totalBlockedBy, blocking, totalBlocking };
+}
+
+function makeGqlConn(nodes, hasNextPage, endCursor, extra) {
+  return Object.assign({
+    pageInfo: { hasNextPage: Boolean(hasNextPage), endCursor: endCursor || null },
+    nodes
+  }, extra || {});
+}
+
+test("buildListDependencyGraph uses GraphQL batching, skips redundant calls, adds context nodes, and keeps output free of graphqlId", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, query: body.query, variables: body.variables });
+    if (body.query.includes("RepoIssuesPage")) {
+      const page1 = body.variables.after === null;
+      const nodes = page1
+        ? [
+          makeGqlIssue("o", "r", 1, { issueDependenciesSummary: makeGqlSummary(0, 0, 1, 1) }),
+          makeGqlIssue("o", "r", 2, { issueDependenciesSummary: makeGqlSummary(1, 2, 0, 0) })
+        ]
+        : [makeGqlIssue("o", "r", 3, { issueDependenciesSummary: makeGqlSummary(0, 0, 0, 0) })];
+      return jsonResponse({
+        data: {
+          repository: {
+            issues: makeGqlConn(nodes, page1, page1 ? "c1" : null, { totalCount: 3 })
+          }
+        }
+      });
+    }
+    if (body.query.includes("BatchIssueDependencies")) {
+      return jsonResponse({
+        data: {
+          nodes: [
+            makeGqlIssue("o", "r", 2, {
+              blockedBy: makeGqlConn([makeGqlIssue("o", "r", 1)], true, "dep1")
+            })
+          ]
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        node: {
+          id: "I_o_r_2",
+          blockedBy: makeGqlConn([makeGqlIssue("ext", "other", 99, { state: "CLOSED" })], false, null)
+        }
+      }
+    });
+  };
+
+  const graph = await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", { fetchImpl });
+  assert.equal(graph.apiMode, "graphql");
+  assert.equal(graph.fallbackUsed, false);
+  assert.equal(graph.listedCount, 3);
+  assert.equal(graph.contextCount, 1);
+  assert.equal(graph.isolatedCount, 1);
+  assert.deepEqual(graph.isolatedNodes.map((node) => node.number), [3]);
+  assert.equal(graph.edges.length, 2);
+  assert.equal(graph.limits.maxPages, GRAPHQL_LIST_MAX_PAGES);
+  assert.equal(graph.limits.maxIssues, GRAPHQL_LIST_MAX_ISSUES);
+  assert.equal(graph.limits.maxBatchRequests, GRAPHQL_LIST_MAX_BATCH_REQUESTS);
+  assert.equal(graph.limits.maxNodes, GRAPHQL_LIST_MAX_NODES);
+  for (const node of [...graph.nodes, ...graph.isolatedNodes]) {
+    assert.equal("graphqlId" in node, false);
+  }
+  assert.equal(calls.length, 4);
+  assert.equal(calls.every((call) => call.url === GRAPHQL_ENDPOINT), true);
+  assert.equal(calls.some((call) => call.query.includes("blocking(")), false);
+});
+
+test("buildListDependencyGraph uses ISSUE_ADVANCED GraphQL search and enforces batch request and node caps", async () => {
+  const queries = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    queries.push(body.query);
+    if (body.query.includes("SearchIssuesPage")) {
+      return jsonResponse({
+        data: {
+          search: makeGqlConn([
+            makeGqlIssue("o", "r", 1, { issueDependenciesSummary: makeGqlSummary(1, 1, 1, 1) }),
+            makeGqlIssue("o", "r", 2, { issueDependenciesSummary: makeGqlSummary(1, 1, 0, 0) })
+          ], false, null, { issueCount: 2 })
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        nodes: [
+          makeGqlIssue("o", "r", 1, {
+            blockedBy: makeGqlConn([makeGqlIssue("o", "r", 10)], false, null)
+          })
+        ]
+      }
+    });
+  };
+
+  const graph = await buildListDependencyGraph({ owner: "o", name: "r", query: "label:api" }, "tok", {
+    fetchImpl,
+    batchSize: 1,
+    maxBatchRequests: 1,
+    maxNodes: 2
+  });
+  assert.equal(graph.apiMode, "graphql");
+  assert.match(queries[0], /type: ISSUE_ADVANCED/);
+  assert.equal(graph.truncated, true);
+  assert.equal(graph.nodes.length, 2);
+});
+
+test("buildDependencyGraph uses GraphQL BFS frontier batching and keeps output clean", async () => {
+  const calls = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (body.query.includes("DetailRootIssue")) {
+      return jsonResponse({
+        data: {
+          repository: {
+            issue: makeGqlIssue("o", "r", 2, {
+              blockedBy: makeGqlConn([makeGqlIssue("o", "r", 1)], false, null),
+              blocking: makeGqlConn([makeGqlIssue("o", "r", 3)], false, null)
+            })
+          }
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        nodes: [
+          makeGqlIssue("o", "r", 1, {
+            blockedBy: makeGqlConn([], false, null),
+            blocking: makeGqlConn([makeGqlIssue("o", "r", 2)], false, null)
+          }),
+          makeGqlIssue("o", "r", 3, {
+            blockedBy: makeGqlConn([makeGqlIssue("o", "r", 2)], false, null),
+            blocking: makeGqlConn([makeGqlIssue("o", "r", 4)], false, null)
+          })
+        ]
+      }
+    });
+  };
+
+  const graph = await buildDependencyGraph({ owner: "o", name: "r", number: "2" }, "tok", {
+    fetchImpl,
+    maxDepth: 2,
+    maxNodes: 10
+  });
+  assert.equal(graph.apiMode, "graphql");
+  assert.equal(graph.fallbackUsed, false);
+  assert.equal(graph.nodes.length, 4);
+  assert.equal(graph.edges.length, 3);
+  assert.equal(graph.blockedByCount, 1);
+  assert.equal(graph.blockingCount, 2);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].variables.ids, ["I_o_r_1", "I_o_r_3"]);
+  for (const node of graph.nodes) {
+    assert.equal("graphqlId" in node, false);
+  }
+});
+
+test("buildListDependencyGraph and buildDependencyGraph skip GraphQL without token or when disabled", async () => {
+  const base = "https://api.github.com/repos/o/r/issues";
+  const mock = createMockFetch({
+    [`${base}?state=open&per_page=100`]: () => jsonResponse([]),
+    [`${base}/2`]: () => jsonResponse(makeIssue("o", "r", 2)),
+    [`${base}/2/dependencies/blocked_by?per_page=100`]: () => jsonResponse([]),
+    [`${base}/2/dependencies/blocking?per_page=100`]: () => jsonResponse([])
+  });
+
+  const list = await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "", { fetchImpl: mock.fetchImpl });
+  const detail = await buildDependencyGraph({ owner: "o", name: "r", number: "2" }, "tok", {
+    fetchImpl: mock.fetchImpl,
+    preferGraphql: false
+  });
+  assert.equal(list.apiMode, "rest");
+  assert.equal(list.fallbackUsed, false);
+  assert.equal(detail.apiMode, "rest");
+  assert.equal(detail.fallbackUsed, false);
+  assert.equal(mock.calls.includes(GRAPHQL_ENDPOINT), false);
+});
+
+test("GraphQL errors fall back to REST while HTTP 401 aborts without fallback", async () => {
+  const base = "https://api.github.com/repos/o/r/issues";
+  const fallbackMock = async (url) => {
+    if (url === GRAPHQL_ENDPOINT) {
+      return jsonResponse({ data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] });
+    }
+    if (url === `${base}?state=open&per_page=100`) return jsonResponse([]);
+    if (url === `${base}/2`) return jsonResponse(makeIssue("o", "r", 2));
+    return jsonResponse([]);
+  };
+
+  const list = await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", { fetchImpl: fallbackMock });
+  assert.equal(list.apiMode, "rest");
+  assert.equal(list.fallbackUsed, true);
+  assert.match(list.fallbackReason, /rate limit/i);
+
+  const detail = await buildDependencyGraph({ owner: "o", name: "r", number: "2" }, "tok", { fetchImpl: fallbackMock });
+  assert.equal(detail.apiMode, "rest");
+  assert.equal(detail.fallbackUsed, true);
+
+  const authCalls = [];
+  const authMock = async (url) => {
+    authCalls.push(url);
+    return jsonResponse({ message: "Bad credentials" }, 401);
+  };
+  await assert.rejects(
+    () => buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "bad", { fetchImpl: authMock }),
+    /Token abgelehnt/
+  );
+  assert.deepEqual(authCalls, [GRAPHQL_ENDPOINT]);
+
+  const doubleFailMock = async (url) => {
+    if (url === GRAPHQL_ENDPOINT) throw new Error("network down");
+    return jsonResponse({ message: "boom" }, 500);
+  };
+  await assert.rejects(
+    () => buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", { fetchImpl: doubleFailMock }),
+    /500/
+  );
 });

@@ -145,6 +145,12 @@
     toggle.setAttribute("aria-pressed", String(showIsolated));
   }
 
+  function appendIsolatedCards(grid, nodes) {
+    for (const node of nodes) {
+      grid.appendChild(makeNodeCard(node, null, null, null, true));
+    }
+  }
+
   function renderIsolatedSection() {
     const section = byId("isolated-section");
     const grid = byId("isolated-grid");
@@ -157,9 +163,21 @@
     if (!shouldShow) return;
 
     title.textContent = `Issues ohne Abhängigkeiten (${lastIsolatedNodes.length})`;
-    for (const node of lastIsolatedNodes) {
-      grid.appendChild(makeNodeCard(node, null, null, null, true));
+    appendIsolatedCards(grid, lastIsolatedNodes);
+  }
+
+  function panelMetaText(page, isList) {
+    if (isList) return `${page.owner}/${page.name} · ${GhDepGraphUrl.formatFilterLabel(page.query)}`;
+    return `${page.owner}/${page.name}#${page.number}`;
+  }
+
+  function syncChromeIsolatedControls(isList) {
+    if (isList) {
+      updateIsolatedToggle();
+      return;
     }
+    lastIsolatedNodes = [];
+    renderIsolatedSection();
   }
 
   function updatePanelChrome(page) {
@@ -168,18 +186,11 @@
     byId("heading-title").textContent = isList
       ? "Issue-Abhängigkeiten (Übersicht)"
       : "Issue-Abhängigkeiten";
-    byId("meta").textContent = isList
-      ? `${page.owner}/${page.name} · ${GhDepGraphUrl.formatFilterLabel(page.query)}`
-      : `${page.owner}/${page.name}#${page.number}`;
+    byId("meta").textContent = panelMetaText(page, isList);
     byId("legend-root").hidden = isList;
     byId("legend-text").textContent = isList ? LIST_LEGEND : DETAIL_LEGEND;
     byId("toggle-isolated").hidden = !isList;
-    if (!isList) {
-      lastIsolatedNodes = [];
-      renderIsolatedSection();
-    } else {
-      updateIsolatedToggle();
-    }
+    syncChromeIsolatedControls(isList);
   }
 
   function attachPanelEvents() {
@@ -223,11 +234,12 @@
     attachPanelEvents();
   }
 
-  function setStatus(message, kind) {
+  function setStatus(message, kind, tooltip) {
     const status = byId("status");
     if (!status) return;
     status.textContent = message;
     status.className = kind === "error" ? "status error" : "status";
+    status.title = tooltip || "";
   }
 
   function stateLabel(node) {
@@ -383,14 +395,21 @@
     appendPositionedCards(canvas, nodes, layout.positions, isList ? null : data.rootId);
   }
 
+  function formatLoadModeSuffix(response) {
+    if (response.apiMode === "graphql") return " · Modus: GraphQL-Batch";
+    if (response.fallbackUsed) return " · Modus: REST-Fallback (GraphQL fehlgeschlagen)";
+    return "";
+  }
+
   function formatStatusSummary(response) {
-    const suffix = response.truncated ? " · Darstellung gekürzt (Limit erreicht)" : "";
+    const modeSuffix = formatLoadModeSuffix(response);
+    const truncatedSuffix = response.truncated ? " · Darstellung gekürzt (Limit erreicht)" : "";
     if (response.mode === "list") {
-      return `${response.listedCount} Issues im Filter · ${response.connectedCount} im Graphen (${response.contextCount} Kontext) · ${response.isolatedCount} ohne Abhängigkeiten · ${response.edges.length} Kanten${suffix}`;
+      return `${response.listedCount} Issues im Filter · ${response.connectedCount} im Graphen (${response.contextCount} Kontext) · ${response.isolatedCount} ohne Abhängigkeiten · ${response.edges.length} Kanten${modeSuffix}${truncatedSuffix}`;
     }
     const blockers = response.blockedByCount || 0;
     const blocked = response.blockingCount || 0;
-    return `${response.nodes.length} Issues · ${blockers} blockieren dieses Ticket · ${blocked} werden davon blockiert · ${response.edges.length} Kanten${suffix}`;
+    return `${response.nodes.length} Issues · ${blockers} blockieren dieses Ticket · ${blocked} werden davon blockiert · ${response.edges.length} Kanten${modeSuffix}${truncatedSuffix}`;
   }
 
   function buildRequestMessage(page) {
@@ -420,6 +439,13 @@
     return "";
   }
 
+  function fallbackTooltipFor(response) {
+    if (response.fallbackUsed && response.fallbackReason) {
+      return `GraphQL-Fehler: ${response.fallbackReason}`;
+    }
+    return "";
+  }
+
   function handleGraphResponse(requestId, requestKey, response) {
     if (isStaleResponse(requestId, requestKey)) return;
     loading = false;
@@ -429,7 +455,7 @@
       return;
     }
     loadedPageKey = activePageKey;
-    setStatus(formatStatusSummary(response));
+    setStatus(formatStatusSummary(response), "info", fallbackTooltipFor(response));
     renderGraph(response);
   }
 

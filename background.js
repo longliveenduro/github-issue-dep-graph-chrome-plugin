@@ -1,4 +1,4 @@
-importScripts("lib/url-parser.js", "lib/github-api.js", "lib/graph-builder.js");
+importScripts("lib/url-parser.js", "lib/github-api.js", "lib/github-graphql.js", "lib/graph-builder.js");
 
 async function getToken() {
   const stored = await chrome.storage.local.get("githubToken");
