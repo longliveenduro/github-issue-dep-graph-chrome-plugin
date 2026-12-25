@@ -25,6 +25,7 @@ const FORBIDDEN_FILES = new Set([
   "package-lock.json",
   "eslint.config.mjs",
   "README.md",
+  "CHANGELOG.md",
   ".gitignore"
 ]);
 const FORBIDDEN_EXTENSIONS = new Set([".svg", ".md", ".map", ".zip", ".sha256"]);
