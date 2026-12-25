@@ -450,6 +450,45 @@ test("displays REST-Fallback status with tooltip reason and clears tooltip on ne
   assert.equal(env.byId("status").title, "");
 });
 
+test("displays manual REST indicator in list and detail mode and omits it for automatic REST", (t) => {
+  const listEnv = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  listEnv.byId("launcher").click();
+  listEnv.pendingRequests[0].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "rest",
+    fallbackUsed: false,
+    manualRest: true
+  }));
+  assert.match(listEnv.byId("status").textContent, /· Modus: REST \(manuell\)$/);
+
+  listEnv.byId("reload").click();
+  listEnv.pendingRequests[1].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "rest",
+    fallbackUsed: false,
+    manualRest: false
+  }));
+  assert.doesNotMatch(listEnv.byId("status").textContent, /Modus:/);
+
+  const detailEnv = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues/42"
+  });
+  detailEnv.byId("launcher").click();
+  detailEnv.pendingRequests[0].respond(makeDetailResponse({
+    rootId: "octocat/hello-world#42",
+    nodes: [makeNode(42, { depth: 0 })],
+    edges: [],
+    apiMode: "rest",
+    fallbackUsed: false,
+    manualRest: true
+  }));
+  assert.match(detailEnv.byId("status").textContent, /· Modus: REST \(manuell\)$/);
+});
+
 function setViewportSize(viewport, width, height) {
   Object.defineProperty(viewport, "clientWidth", { value: width, configurable: true });
   Object.defineProperty(viewport, "clientHeight", { value: height, configurable: true });

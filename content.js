@@ -785,6 +785,7 @@
   function formatLoadModeSuffix(response) {
     if (response.apiMode === "graphql") return " · Modus: GraphQL-Batch";
     if (response.fallbackUsed) return " · Modus: REST-Fallback (GraphQL fehlgeschlagen)";
+    if (response.manualRest) return " · Modus: REST (manuell)";
     return "";
   }
 

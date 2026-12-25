@@ -86,9 +86,9 @@ test("routes LOAD_DEPENDENCY_GRAPH to buildDependencyGraph with trimmed token", 
   assert.equal(result.returned, true);
   assert.equal(result.sendResponseCalls.length, 1);
   assert.deepEqual(result.response, expected);
-  assert.deepEqual(env.storageCalls.get, ["githubToken"]);
+  assert.deepEqual(env.storageCalls.get, [["githubToken", "loadMode"]]);
   assert.deepEqual(env.builderCalls, [
-    { method: "buildDependencyGraph", repo, token: "ghp_detail_token" }
+    { method: "buildDependencyGraph", repo, token: "ghp_detail_token", options: { preferGraphql: true } }
   ]);
 });
 
@@ -105,9 +105,9 @@ test("routes LOAD_LIST_DEPENDENCY_GRAPH to buildListDependencyGraph with trimmed
   assert.equal(result.returned, true);
   assert.equal(result.sendResponseCalls.length, 1);
   assert.deepEqual(result.response, expected);
-  assert.deepEqual(env.storageCalls.get, ["githubToken"]);
+  assert.deepEqual(env.storageCalls.get, [["githubToken", "loadMode"]]);
   assert.deepEqual(env.builderCalls, [
-    { method: "buildListDependencyGraph", repo, token: "ghp_list_token" }
+    { method: "buildListDependencyGraph", repo, token: "ghp_list_token", options: { preferGraphql: true } }
   ]);
 });
 
@@ -220,4 +220,153 @@ test("wires real lib scripts via importScripts for REST detail, list, and valida
   });
   assert.deepEqual(invalid.response, { ok: false, error: "Ungültiger Repository-Name." });
   assert.equal(fetchCalls.length, 4);
+});
+
+test("forwards loadMode setting as preferGraphql and normalizes unknown values to auto", async () => {
+  const repo = { owner: "octocat", name: "hello-world", number: "7" };
+  const restEnv = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_tok", loadMode: "rest" }
+  });
+  await restEnv.dispatchMessage({ type: "LOAD_DEPENDENCY_GRAPH", repo });
+  assert.deepEqual(restEnv.builderCalls[0].options, { preferGraphql: false });
+
+  const invalidEnv = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_tok", loadMode: "invalid" }
+  });
+  await invalidEnv.dispatchMessage({ type: "LOAD_LIST_DEPENDENCY_GRAPH", repo: { owner: "octocat", name: "hello-world", query: "" } });
+  assert.deepEqual(invalidEnv.builderCalls[0].options, { preferGraphql: true });
+});
+
+test("persists returned GraphQL rateLimit with updatedAt and ignores storage.set errors", async () => {
+  const rateLimit = { remaining: 4950, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 };
+  const expected = { ok: true, mode: "issue", rateLimit };
+  const env = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_tok" },
+    onBuildDependencyGraph: resolveWith(expected)
+  });
+
+  const res = await env.dispatchMessage({
+    type: "LOAD_DEPENDENCY_GRAPH",
+    repo: { owner: "octocat", name: "hello-world", number: "1" }
+  });
+  assert.deepEqual(res.response, expected);
+  assert.equal(env.storageCalls.set.length, 1);
+  assert.equal(env.storage.graphqlRateLimit.remaining, 4950);
+  assert.equal(env.storage.graphqlRateLimit.limit, 5000);
+  assert.equal(env.storage.graphqlRateLimit.cost, 2);
+  assert.equal(typeof env.storage.graphqlRateLimit.updatedAt, "string");
+  assert.ok(!Number.isNaN(Date.parse(env.storage.graphqlRateLimit.updatedAt)));
+
+  const failingSetEnv = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_tok" },
+    onBuildDependencyGraph: resolveWith(expected),
+    onSet: rejectWith(new Error("Quota exceeded"))
+  });
+  const survivingRes = await failingSetEnv.dispatchMessage({
+    type: "LOAD_DEPENDENCY_GRAPH",
+    repo: { owner: "octocat", name: "hello-world", number: "1" }
+  });
+  assert.deepEqual(survivingRes.response, expected);
+});
+
+test("handles CHECK_GRAPHQL_RATE_LIMIT for missing token, success, and GraphQL errors", async () => {
+  const noTokenEnv = createBackgroundEnv();
+  const missing = await noTokenEnv.dispatchMessage({ type: "CHECK_GRAPHQL_RATE_LIMIT" });
+  assert.equal(missing.returned, true);
+  assert.deepEqual(missing.response, {
+    ok: false,
+    error: "Bitte zuerst einen GitHub-Token speichern."
+  });
+  assert.deepEqual(noTokenEnv.graphqlCalls, []);
+
+  const okEnv = createBackgroundEnv({
+    initialStorage: { githubToken: "  ghp_check  " },
+    onFetchRateLimit: resolveWith({ remaining: 4888, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 0 })
+  });
+  const ok = await okEnv.dispatchMessage({ type: "CHECK_GRAPHQL_RATE_LIMIT" });
+  assert.deepEqual(okEnv.graphqlCalls, [{ method: "fetchRateLimitGraphql", token: "ghp_check" }]);
+  assert.equal(ok.response.ok, true);
+  assert.equal(ok.response.rateLimit.remaining, 4888);
+  assert.equal(okEnv.storage.graphqlRateLimit.remaining, 4888);
+  assert.equal(typeof ok.response.rateLimit.updatedAt, "string");
+
+  const errEnv = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_bad" },
+    onFetchRateLimit: rejectWith(new Error("GitHub hat den Token abgelehnt."))
+  });
+  const err = await errEnv.dispatchMessage({ type: "CHECK_GRAPHQL_RATE_LIMIT" });
+  assert.deepEqual(err.response, { ok: false, error: "GitHub hat den Token abgelehnt." });
+});
+
+function createIntegratedGraphqlFetch(calls) {
+  return async (url, init) => {
+    calls.push(url);
+    if (url === "https://api.github.com/graphql") {
+      const body = JSON.parse(init.body);
+      if (body.query.includes("GraphqlRateLimit")) {
+        return makeJsonResponse({
+          data: { rateLimit: { remaining: 4999, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 0 } }
+        });
+      }
+      return makeJsonResponse({
+        data: {
+          rateLimit: { remaining: 4997, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 },
+          repository: {
+            issues: {
+              totalCount: 1,
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{
+                __typename: "Issue",
+                id: "I_1",
+                number: 1,
+                title: "Issue 1",
+                state: "OPEN",
+                url: "https://github.com/octocat/hello-world/issues/1",
+                repository: { name: "hello-world", owner: { login: "octocat" } },
+                issueDependenciesSummary: { blockedBy: 0, totalBlockedBy: 0, blocking: 0, totalBlocking: 0 }
+              }]
+            }
+          }
+        }
+      });
+    }
+    return makeJsonResponse([makeIssuePayload("octocat", "hello-world", 1)]);
+  };
+}
+
+test("wires real lib scripts for GraphQL rateLimit persistence, manual REST override, and rate-limit check", async () => {
+  const fetchCalls = [];
+  const env = createBackgroundEnv({
+    loadRealScripts: true,
+    initialStorage: { githubToken: "ghp_real", loadMode: "auto" },
+    fetchImpl: createIntegratedGraphqlFetch(fetchCalls)
+  });
+
+  const gqlList = await env.dispatchMessage({
+    type: "LOAD_LIST_DEPENDENCY_GRAPH",
+    repo: { owner: "octocat", name: "hello-world", query: "" }
+  });
+  assert.equal(gqlList.response.apiMode, "graphql");
+  assert.equal(gqlList.response.manualRest, false);
+  assert.equal(gqlList.response.rateLimit.remaining, 4997);
+  assert.equal(env.storage.graphqlRateLimit.remaining, 4997);
+
+  env.storage.loadMode = "rest";
+  const manualRestList = await env.dispatchMessage({
+    type: "LOAD_LIST_DEPENDENCY_GRAPH",
+    repo: { owner: "octocat", name: "hello-world", query: "" }
+  });
+  assert.equal(manualRestList.response.apiMode, "rest");
+  assert.equal(manualRestList.response.manualRest, true);
+  assert.equal("rateLimit" in manualRestList.response, false);
+
+  const check = await env.dispatchMessage({ type: "CHECK_GRAPHQL_RATE_LIMIT" });
+  assert.equal(check.response.ok, true);
+  assert.equal(check.response.rateLimit.remaining, 4999);
+  assert.equal(env.storage.graphqlRateLimit.remaining, 4999);
+  assert.deepEqual(fetchCalls, [
+    "https://api.github.com/graphql",
+    "https://api.github.com/repos/octocat/hello-world/issues?state=open&per_page=100",
+    "https://api.github.com/graphql"
+  ]);
 });

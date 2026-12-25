@@ -405,9 +405,106 @@ test("buildListDependencyGraph and buildDependencyGraph skip GraphQL without tok
   });
   assert.equal(list.apiMode, "rest");
   assert.equal(list.fallbackUsed, false);
+  assert.equal(list.manualRest, false);
+  assert.equal("rateLimit" in list, false);
   assert.equal(detail.apiMode, "rest");
   assert.equal(detail.fallbackUsed, false);
+  assert.equal(detail.manualRest, true);
+  assert.equal("rateLimit" in detail, false);
   assert.equal(mock.calls.includes(GRAPHQL_ENDPOINT), false);
+});
+
+test("aggregates rateLimit across multi-request GraphQL loads and preserves it across REST fallback", async () => {
+  const listFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes("RepoIssuesPage")) {
+      return jsonResponse({
+        data: {
+          rateLimit: { remaining: 4990, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 },
+          repository: {
+            issues: makeGqlConn([
+              makeGqlIssue("o", "r", 1, { issueDependenciesSummary: makeGqlSummary(1, 1, 0, 0) })
+            ], false, null, { totalCount: 1 })
+          }
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        rateLimit: { remaining: 4987, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 3 },
+        nodes: [makeGqlIssue("o", "r", 1, { blockedBy: makeGqlConn([], false, null) })]
+      }
+    });
+  };
+  const listGraph = await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", {
+    fetchImpl: listFetch
+  });
+  assert.equal(listGraph.manualRest, false);
+  assert.deepEqual(listGraph.rateLimit, {
+    remaining: 4987,
+    limit: 5000,
+    resetAt: "2026-12-25T19:00:00Z",
+    cost: 5
+  });
+
+  const detailFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes("DetailRootIssue")) {
+      return jsonResponse({
+        data: {
+          rateLimit: { remaining: 4980, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 1 },
+          repository: {
+            issue: makeGqlIssue("o", "r", 2, {
+              blockedBy: makeGqlConn([makeGqlIssue("o", "r", 1)], false, null),
+              blocking: makeGqlConn([], false, null)
+            })
+          }
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        rateLimit: { remaining: 4978, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 },
+        nodes: [
+          makeGqlIssue("o", "r", 1, {
+            blockedBy: makeGqlConn([], false, null),
+            blocking: makeGqlConn([], false, null)
+          })
+        ]
+      }
+    });
+  };
+  const detailGraph = await buildDependencyGraph({ owner: "o", name: "r", number: "2" }, "tok", {
+    fetchImpl: detailFetch,
+    maxDepth: 2
+  });
+  assert.equal(detailGraph.manualRest, false);
+  assert.deepEqual(detailGraph.rateLimit, {
+    remaining: 4978,
+    limit: 5000,
+    resetAt: "2026-12-25T19:00:00Z",
+    cost: 3
+  });
+
+  const base = "https://api.github.com/repos/o/r/issues";
+  const exhaustedFetch = async (url) => {
+    if (url === GRAPHQL_ENDPOINT) {
+      return jsonResponse(
+        { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] },
+        200,
+        { "X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5000", "X-RateLimit-Reset": "1798225200" }
+      );
+    }
+    if (url === `${base}?state=open&per_page=100`) return jsonResponse([]);
+    return jsonResponse([]);
+  };
+  const fallbackGraph = await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", {
+    fetchImpl: exhaustedFetch
+  });
+  assert.equal(fallbackGraph.fallbackUsed, true);
+  assert.equal(fallbackGraph.manualRest, false);
+  assert.equal(fallbackGraph.rateLimit.remaining, 0);
+  assert.equal(fallbackGraph.rateLimit.limit, 5000);
 });
 
 test("GraphQL errors fall back to REST while HTTP 401 aborts without fallback", async () => {
