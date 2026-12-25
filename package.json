@@ -1,6 +1,6 @@
 {
   "name": "github-issue-dep-graph-chrome-plugin",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Chrome extension to visualize GitHub issue dependencies on issue detail and issues list pages.",
   "scripts": {

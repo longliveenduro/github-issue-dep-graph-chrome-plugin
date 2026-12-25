@@ -10,8 +10,8 @@ export default [
     },
     rules: {
       complexity: ["error", { max: 6 }],
-      "max-depth": ["error", 3],
-      "max-nested-callbacks": ["error", 3],
+      "max-depth": ["error", 2],
+      "max-nested-callbacks": ["error", 2],
       "no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],
       "no-undef": "error",
       eqeqeq: ["error", "always"],
@@ -35,7 +35,8 @@ export default [
         GhDepGraphApi: "readonly",
         GhDepGraphGraphql: "readonly",
         GhDepGraphBuilder: "readonly",
-        GhDepGraphLayout: "readonly"
+        GhDepGraphLayout: "readonly",
+        GhDepGraphInteraction: "readonly"
       }
     }
   },
@@ -66,7 +67,8 @@ export default [
         MutationObserver: "readonly",
         requestAnimationFrame: "readonly",
         GhDepGraphUrl: "readonly",
-        GhDepGraphLayout: "readonly"
+        GhDepGraphLayout: "readonly",
+        GhDepGraphInteraction: "readonly"
       }
     }
   },

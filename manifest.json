@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GitHub Issue Dependency Graph",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Zeigt auf GitHub-Issue-Seiten und Issue-Übersichten blocked-by- und blocking-Abhängigkeiten als Graph.",
   "permissions": [
     "storage"
@@ -29,6 +29,7 @@
       "js": [
         "lib/url-parser.js",
         "lib/graph-layout.js",
+        "lib/graph-interaction.js",
         "content.js"
       ],
       "run_at": "document_idle"

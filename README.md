@@ -1,5 +1,7 @@
 # GitHub Issue Dependency Graph
 
+Version 1.4.0: Ergänzt interaktive Navigation und Fokus für große Issue-Graphen: Zoom-Steuerung (`−`, `100%`, `+`, **Einpassen** sowie `Strg`/`Cmd` + Mausrad), Drag-Panning im Viewport, transitives Pfad-Highlighting für eingehende (`blocked_by`) und ausgehende (`blocking`) Ketten bei Hover und Tastatur-Fokus sowie automatische Übernahme des GitHub-Themes (`html[data-color-mode]` mit Fallback auf `prefers-color-scheme`).
+
 Version 1.3.0: Bei hinterlegtem GitHub-Token lädt die Erweiterung Abhängigkeiten sowohl auf Issue-Detailseiten als auch auf Repository-Issue-Übersichten automatisch im schnelleren **GraphQL-Batch-Lademodus** (mit höheren Limits im Listenmodus) und fällt bei GraphQL-Fehlern oder fehlendem Token sauber auf den bestehenden REST-Modus zurück. Der aktive Lademodus wird transparent im Panel-Status angezeigt (`Modus: GraphQL-Batch` bzw. `Modus: REST-Fallback`).
 
 Chrome-Erweiterung für GitHub.com. Auf Issue-Detailseiten und Issue-Übersichtsseiten in einem Repository blendet sie unten rechts die Schaltfläche **Abhängigkeiten** ein. Die Erkennung läuft auch bei GitHubs dynamischer Navigation (SPA/Turbo) und nach einem verzögerten DOM-Aufbau; der Button wird erneut eingesetzt, falls GitHub den Einfügepunkt beim Rendern ersetzt. Beim Öffnen wird ein Graph aus beiden offiziellen GitHub-Abhängigkeitsrichtungen geladen (`blocked_by` und `blocking`).
@@ -38,6 +40,13 @@ Chrome-Erweiterung für GitHub.com. Auf Issue-Detailseiten und Issue-Übersichts
 - Mit **Neu laden** werden die Daten erneut von GitHub abgerufen.
 - Ein Klick auf einen Knoten öffnet das betreffende GitHub-Issue.
 
+### Interaktive Navigation & Fokus
+
+- **Zoom:** Über die Schaltflächen `−`, `100%`, `+` und **Einpassen** (Fit-to-View, max. 100 % bei kleinen Graphen) oder per `Strg`/`Cmd` + Mausrad (normales Mausrad scrollt weiterhin den Viewport).
+- **Drag-Panning:** Mit gedrückter linker Maustaste im Viewport ziehen, um große Graphen zu verschieben; kurze Klicks auf Issue-Karten öffnen weiterhin das Issue (Schwellenwert 5 px).
+- **Pfad-Highlighting:** Beim Überfahren mit der Maus oder per Tastatur-Fokus werden alle transitiven Blocker-Vorfahren (`blocked_by`, orange) und alle transitiven blockierten Nachfolger (`blocking`, grün) inklusive Kanten und Pfeilen hervorgehoben; unbeteiligte Elemente werden abgedimmt. Mit `Escape` wird der Tastatur-Fokus-Highlight aufgehoben.
+- **Dark-/Light-Theme:** Übernimmt automatisch GitHubs `html[data-color-mode]` (`dark`/`light`/`auto`) mit Live-Aktualisierung und Fallback auf die System-Einstellung (`prefers-color-scheme`).
+
 ## Authentifizierung
 
 Öffentliche Repositories können ohne Token über die REST-API gelesen werden. Mit einem hinterlegten Token wird sowohl auf öffentlichen als auch auf privaten Repositories automatisch der **GraphQL-Batch-Lademodus** (`https://api.github.com/graphql`) verwendet; bei GraphQL-Fehlern (außer ungültigem Token / HTTP 401) erfolgt ein automatischer Fallback auf REST. Für private Repositories in der Erweiterung auf das Chrome-Erweiterungssymbol klicken und einen Fine-grained Personal Access Token speichern. Der Token benötigt für das betreffende Repository die Berechtigung **Issues: Read-only** (und bei GraphQL standardmäßig **Metadata: Read-only**).
@@ -61,4 +70,4 @@ npm install
 npm run check
 ```
 
-`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 3` und `max-nested-callbacks: 3`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, Mapping, Pagination und Fallback sowie `jsdom`-basierte DOM-/UI-Tests für `content.js` und SPA-Navigation) aus.
+`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting sowie `jsdom`-basierte DOM-/UI-Tests für `content.js` und SPA-Navigation) aus.
