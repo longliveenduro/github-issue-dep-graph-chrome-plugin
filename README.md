@@ -74,7 +74,7 @@ npm install
 npm run check
 ```
 
-`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`), anschließend die Manifest-Validierung (`npm run validate:manifest`) und danach die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, `rateLimit`-Tracking, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js`, Packaging-/Manifest-Tests in `tests/package.test.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
+`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`), anschließend die Manifest-Validierung (`npm run validate:manifest`) und danach die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, `rateLimit`-Tracking, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js`, Packaging-/Manifest-Tests in `tests/package.test.js`, Release-Vorbereitungs-Tests in `tests/release-prepare.test.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
 
 ### E2E-Smoke-Tests (Playwright / Headless Chromium)
 
@@ -90,6 +90,7 @@ npm run test:e2e
 ```bash
 npm run validate:manifest
 npm run package
+npm run release:prepare -- <patch|minor|major|X.Y.Z> [--dry-run] [--allow-dirty] [--date YYYY-MM-DD]
 ```
 
 - `npm run validate:manifest` prüft `manifest.json` vor dem Packen (MV3-Pflichtfelder, Chrome-Versionsformat, Parität zu `package.json` und optional `--tag vX.Y.Z`, Existenz aller referenzierten Dateien inkl. `importScripts(...)` in `background.js` und `<script src>` in `popup.html`, Raster-Icons ohne `.svg`, Pfadsicherheit sowie Allowlist-Abdeckung).
@@ -97,9 +98,15 @@ npm run package
   - `dist/github-issue-dep-graph-chrome-plugin-v<version>.zip` (mit `manifest.json` direkt im ZIP-Root)
   - `dist/github-issue-dep-graph-chrome-plugin-v<version>.zip.sha256`
   - `dist/unpacked/` (bereinigter Staging-Ordner zum direkten Laden in Chrome oder für E2E-Tests; mit `--no-unpacked` deaktivierbar)
-- Ins Paket gelangen ausschließlich Laufzeitdateien über eine strikte Allowlist: `manifest.json`, `background.js`, `content.js`, `popup.html`, `popup.js`, `lib/*.js` und `icons/*.png`. Entwicklungs-/Test-Dateien (`node_modules/`, `tests/`, `scripts/`, `.github/`, `package.json`, `package-lock.json`, `eslint.config.mjs`, `README.md`, `dist/`) sowie die Quelldatei `icons/icon.svg` bleiben ausgeschlossen.
+- Ins Paket gelangen ausschließlich Laufzeitdateien über eine strikte Allowlist: `manifest.json`, `background.js`, `content.js`, `popup.html`, `popup.js`, `lib/*.js` und `icons/*.png`. Entwicklungs-/Test-Dateien (`node_modules/`, `tests/`, `scripts/`, `.github/`, `package.json`, `package-lock.json`, `eslint.config.mjs`, `README.md`, `CHANGELOG.md`, `dist/`) sowie die Quelldatei `icons/icon.svg` bleiben ausgeschlossen.
+- `npm run release:prepare -- <patch|minor|major|X.Y.Z>` bereitet ein Release rein lokal und ohne zusätzliche npm-Abhängigkeiten vor (ohne Commits, Tags oder Remote-Pushes auszuführen):
+  - Prüft vorab Chrome-MV3-Versionsformat, sauberen Git-Working-Tree (optional mit `--allow-dirty`) sowie nicht bereits lokal existierenden Tag `vX.Y.Z`.
+  - Aktualisiert `manifest.json`, `package.json` und (falls vorhanden) `package-lock.json` konsistent und atomar.
+  - Übernimmt einen nicht-leeren `## [Unreleased]`-Abschnitt in `CHANGELOG.md` als `## [X.Y.Z] - YYYY-MM-DD` oder gruppiert andernfalls die Commits seit dem letzten `v*`-Tag (Conventional Commits -> `Added`/`Changed`/`Fixed`, Fallback auf Platzhalter).
+  - Führt `scripts/validate-manifest.js --tag vX.Y.Z`, `npm run check` und `npm run package` aus und setzt alle geänderten/neu angelegten Dateien bei einem Fehler automatisch zurück.
+  - Unterstützt `--dry-run` für eine vollständige Vorschau ohne Schreibzugriffe, `--allow-dirty` bei lokalen uncommitteten Änderungen sowie `--date YYYY-MM-DD` zum Setzen des Release-Datums.
 - **Release-Ablauf:**
-  1. Version konsistent in `manifest.json` und `package.json` (sowie `README.md`) aktualisieren.
-  2. `npm run check && npm run package` lokal ausführen und prüfen.
-  3. Tag `vX.Y.Z` anlegen und pushen (z. B. `git tag v1.5.1 && git push origin v1.5.1`). Der Workflow `.github/workflows/release.yml` prüft Tag === Version, führt `npm run check` und `npm run package` aus, verifiziert ZIP (`unzip -t`) und SHA-256 (`sha256sum -c`) und veröffentlicht ein GitHub Release mit ZIP und `.sha256`.
+  1. `npm run release:prepare -- <patch|minor|major|X.Y.Z> --dry-run` zur Vorschau und anschließend ohne `--dry-run` ausführen.
+  2. `CHANGELOG.md` prüfen und optional `npm run test:e2e` ausführen.
+  3. Die ausgegebenen Befehle (`git add`, `git commit`, `git tag vX.Y.Z`, `git push`) prüfen und ausführen. Der Workflow `.github/workflows/release.yml` prüft Tag === Version, führt `npm run check` und `npm run package` aus, verifiziert ZIP (`unzip -t`) und SHA-256 (`sha256sum -c`) und veröffentlicht ein GitHub Release mit ZIP und `.sha256`.
   4. Über `workflow_dispatch` lässt sich der Release-Workflow zudem manuell als Dry-Run (`create_release: false`, lädt ZIP + `.sha256` als Workflow-Artefakt hoch) oder zum nachträglichen Veröffentlichen starten.

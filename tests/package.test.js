@@ -26,6 +26,10 @@ const {
 } = require("../scripts/lib/packager");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_MANIFEST = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "manifest.json"), "utf8"));
+const REPO_PACKAGE = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+const REPO_VERSION = REPO_MANIFEST.version;
+const EXPECTED_ZIP_NAME = `github-issue-dep-graph-chrome-plugin-v${REPO_VERSION}.zip`;
 
 const EXPECTED_RUNTIME_FILES = [
   "background.js",
@@ -106,7 +110,9 @@ test("validates repository manifest against package.json and runtime allowlist",
 
   const result = validateManifestFile(REPO_ROOT, { allowedFiles: runtimeFiles });
   assert.equal(result.ok, true, result.errors.join("; "));
-  assert.equal(result.version, "1.5.1");
+  assert.equal(validateChromeVersion(REPO_VERSION).ok, true);
+  assert.equal(result.version, REPO_VERSION);
+  assert.equal(result.version, REPO_PACKAGE.version);
   assert.deepEqual(result.iconFiles, [
     "icons/icon128.png",
     "icons/icon16.png",
@@ -226,7 +232,7 @@ test("packages repository deterministically without dev files or icon.svg and cl
 
   const zipBytesA = fs.readFileSync(first.zipPath);
   const zipBytesB = fs.readFileSync(second.zipPath);
-  assert.equal(first.zipFileName, "github-issue-dep-graph-chrome-plugin-v1.5.1.zip");
+  assert.equal(first.zipFileName, EXPECTED_ZIP_NAME);
   assert.deepEqual(zipBytesA, zipBytesB);
   assert.equal(first.sha256, second.sha256);
   assert.equal(first.sha256, sha256Hex(zipBytesA));
@@ -239,6 +245,7 @@ test("packages repository deterministically without dev files or icon.svg and cl
   assert.equal(entries.includes("icons/icon.svg"), false);
   assert.equal(entries.includes("package.json"), false);
   assert.equal(entries.includes("README.md"), false);
+  assert.equal(entries.includes("CHANGELOG.md"), false);
 
   const unpackedFiles = listFilesRecursive(first.unpackedDir);
   assert.deepEqual(unpackedFiles, EXPECTED_RUNTIME_FILES);
@@ -250,7 +257,7 @@ test("manifest validation and packaging CLIs return expected exit codes and arti
   const okRun = runNodeScript("scripts/validate-manifest.js", []);
   assert.equal(okRun.status, 0, okRun.stderr);
 
-  const okTag = runNodeScript("scripts/validate-manifest.js", ["--tag", "v1.5.1"]);
+  const okTag = runNodeScript("scripts/validate-manifest.js", ["--tag", `v${REPO_VERSION}`]);
   assert.equal(okTag.status, 0, okTag.stderr);
 
   const badTag = runNodeScript("scripts/validate-manifest.js", ["--tag", "v9.9.9"]);
@@ -259,7 +266,7 @@ test("manifest validation and packaging CLIs return expected exit codes and arti
 
   const pkgRun = runNodeScript("scripts/package-extension.js", ["--out-dir", outDir, "--no-unpacked"]);
   assert.equal(pkgRun.status, 0, pkgRun.stderr);
-  assert.equal(fs.existsSync(path.join(outDir, "github-issue-dep-graph-chrome-plugin-v1.5.1.zip")), true);
-  assert.equal(fs.existsSync(path.join(outDir, "github-issue-dep-graph-chrome-plugin-v1.5.1.zip.sha256")), true);
+  assert.equal(fs.existsSync(path.join(outDir, EXPECTED_ZIP_NAME)), true);
+  assert.equal(fs.existsSync(path.join(outDir, `${EXPECTED_ZIP_NAME}.sha256`)), true);
   assert.equal(fs.existsSync(path.join(outDir, "unpacked")), false);
 });
