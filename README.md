@@ -1,5 +1,7 @@
 # GitHub Issue Dependency Graph
 
+Version 1.5.0: Ergänzt im Erweiterungs-Popup einen **Lademodus-Schalter** (`Auto (GraphQL mit Token)` / `Nur REST`, gespeichert in `chrome.storage.local`) sowie eine kompakte **GraphQL-Rate-Limit-Anzeige** (`remaining / limit`, Reset-Zeitpunkt, letzte Query-Kosten und Aktualisierungsstand). Die Rate-Limit-Daten werden bei jeder GraphQL-Abfrage passiv erfasst (inkl. `X-RateLimit-*`-Header-Fallback) und lassen sich über **Jetzt prüfen** ohne Punkteverbrauch aktualisieren. Bei manuell aktiviertem REST-Modus zeigt der Panel-Status `Modus: REST (manuell)`.
+
 Version 1.4.0: Ergänzt interaktive Navigation und Fokus für große Issue-Graphen: Zoom-Steuerung (`−`, `100%`, `+`, **Einpassen** sowie `Strg`/`Cmd` + Mausrad), Drag-Panning im Viewport, transitives Pfad-Highlighting für eingehende (`blocked_by`) und ausgehende (`blocking`) Ketten bei Hover und Tastatur-Fokus sowie automatische Übernahme des GitHub-Themes (`html[data-color-mode]` mit Fallback auf `prefers-color-scheme`).
 
 Version 1.3.0: Bei hinterlegtem GitHub-Token lädt die Erweiterung Abhängigkeiten sowohl auf Issue-Detailseiten als auch auf Repository-Issue-Übersichten automatisch im schnelleren **GraphQL-Batch-Lademodus** (mit höheren Limits im Listenmodus) und fällt bei GraphQL-Fehlern oder fehlendem Token sauber auf den bestehenden REST-Modus zurück. Der aktive Lademodus wird transparent im Panel-Status angezeigt (`Modus: GraphQL-Batch` bzw. `Modus: REST-Fallback`).
@@ -49,9 +51,11 @@ Chrome-Erweiterung für GitHub.com. Auf Issue-Detailseiten und Issue-Übersichts
 
 ## Authentifizierung
 
-Öffentliche Repositories können ohne Token über die REST-API gelesen werden. Mit einem hinterlegten Token wird sowohl auf öffentlichen als auch auf privaten Repositories automatisch der **GraphQL-Batch-Lademodus** (`https://api.github.com/graphql`) verwendet; bei GraphQL-Fehlern (außer ungültigem Token / HTTP 401) erfolgt ein automatischer Fallback auf REST. Für private Repositories in der Erweiterung auf das Chrome-Erweiterungssymbol klicken und einen Fine-grained Personal Access Token speichern. Der Token benötigt für das betreffende Repository die Berechtigung **Issues: Read-only** (und bei GraphQL standardmäßig **Metadata: Read-only**).
+Öffentliche Repositories können ohne Token über die REST-API gelesen werden. Mit einem hinterlegten Token wird im Standardmodus **Auto (GraphQL mit Token)** sowohl auf öffentlichen als auch auf privaten Repositories automatisch der **GraphQL-Batch-Lademodus** (`https://api.github.com/graphql`) verwendet; bei GraphQL-Fehlern (außer ungültigem Token / HTTP 401) erfolgt ein automatischer Fallback auf REST. Im Erweiterungs-Popup lässt sich bei Bedarf **Nur REST** wählen (z. B. zum Debuggen oder bei eingeschränkten Token-Rechten); das Panel kennzeichnet dies als `Modus: REST (manuell)`. Für private Repositories in der Erweiterung auf das Chrome-Erweiterungssymbol klicken und einen Fine-grained Personal Access Token speichern. Der Token benötigt für das betreffende Repository die Berechtigung **Issues: Read-only** (und bei GraphQL standardmäßig **Metadata: Read-only**).
 
-Der Token wird in `chrome.storage.local` gespeichert und vom Extension-Service-Worker ausschließlich als Bearer-Token an `https://api.github.com` gesendet. Die Erweiterung sendet keine Daten an einen eigenen Server.
+Das Popup zeigt zusätzlich den zuletzt bekannten **GraphQL-Rate-Limit**-Stand (`remaining / limit`, lokaler Reset-Zeitpunkt, aggregierte Query-Kosten und Stand). Die Anzeige aktualisiert sich passiv bei jeder GraphQL-Graph-Abfrage (inkl. HTTP-Header-Fallback bei Fehlern) und über die Schaltfläche **Jetzt prüfen** mittels einer 0-Punkte-`rateLimit`-Abfrage über den Service Worker.
+
+Der Token, die Lademodus-Auswahl (`loadMode`) und der letzte Rate-Limit-Stand (`graphqlRateLimit`) werden in `chrome.storage.local` gespeichert. Der Token wird vom Extension-Service-Worker ausschließlich als Bearer-Token an `https://api.github.com` gesendet. Die Erweiterung sendet keine Daten an einen eigenen Server.
 
 ## Umfang und Grenzen
 
@@ -59,7 +63,7 @@ Der Token wird in `chrome.storage.local` gespeichert und vom Extension-Service-W
 - Issue-Detailseite: verfolgt `blocked_by` und `blocking` rekursiv auf beiden Seiten bis maximal 4 Ebenen und 50 Issues (mit Token via BFS-Frontier-Batching über `nodes(ids: [...])`, maximal 20 Batch-/Seiten-Requests).
 - Issue-Übersicht (REST ohne Token / Fallback): lädt bis zu 2 Seiten (maximal 200 Issues), nutzt `issue_dependencies_summary`, um unnötige API-Aufrufe zu vermeiden, und begrenzt Abhängigkeitsabfragen auf 40 Requests bzw. den Graphen auf 100 Knoten.
 - Issue-Übersicht (GraphQL-Batch mit Token): lädt bis zu 5 Seiten (maximal 500 Issues), bündelt Abhängigkeitsabfragen in Batches zu je 25 Issues (maximal 20 Batch-/Seiten-Requests) und begrenzt den Graphen auf 200 Knoten.
-- Transparenter Status-Hinweis im Panel bei aktivem GraphQL-Batch-Modus (`Modus: GraphQL-Batch`) sowie bei automatischem Fallback (`Modus: REST-Fallback (GraphQL fehlgeschlagen)`, Fehlerdetail als Tooltip).
+- Transparenter Status-Hinweis im Panel bei aktivem GraphQL-Batch-Modus (`Modus: GraphQL-Batch`), bei automatischem Fallback (`Modus: REST-Fallback (GraphQL fehlgeschlagen)`, Fehlerdetail als Tooltip) sowie bei manueller REST-Auswahl (`Modus: REST (manuell)`).
 - Liest Abhängigkeiten, verändert aber keine Issues oder Beziehungen.
 - GitHub kann API-Aufrufe ohne Authentifizierung rate-limiten.
 
@@ -70,4 +74,4 @@ npm install
 npm run check
 ```
 
-`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
+`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, `rateLimit`-Tracking, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.

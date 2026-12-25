@@ -6,19 +6,31 @@ const { flushMicrotasks, createStorageLocalStub } = require("./chrome-storage-st
 const ROOT_DIR = path.join(__dirname, "..", "..");
 const BACKGROUND_SCRIPT = fs.readFileSync(path.join(ROOT_DIR, "background.js"), "utf8");
 
-function invokeOrDefault(handler, repo, token, fallback) {
-  return typeof handler === "function" ? handler(repo, token) : Promise.resolve(fallback);
+function invokeOrDefault(handler, args, fallback) {
+  return typeof handler === "function" ? handler(...args) : Promise.resolve(fallback);
 }
 
 function createBuilderStub(opts, builderCalls) {
   return {
-    buildDependencyGraph(repo, token) {
-      builderCalls.push({ method: "buildDependencyGraph", repo, token });
-      return invokeOrDefault(opts.onBuildDependencyGraph, repo, token, { ok: true, mode: "issue" });
+    buildDependencyGraph(repo, token, options) {
+      const normalizedOptions = cloneMessagePayload(options);
+      builderCalls.push({ method: "buildDependencyGraph", repo, token, options: normalizedOptions });
+      return invokeOrDefault(opts.onBuildDependencyGraph, [repo, token, options], { ok: true, mode: "issue" });
     },
-    buildListDependencyGraph(repo, token) {
-      builderCalls.push({ method: "buildListDependencyGraph", repo, token });
-      return invokeOrDefault(opts.onBuildListDependencyGraph, repo, token, { ok: true, mode: "list" });
+    buildListDependencyGraph(repo, token, options) {
+      const normalizedOptions = cloneMessagePayload(options);
+      builderCalls.push({ method: "buildListDependencyGraph", repo, token, options: normalizedOptions });
+      return invokeOrDefault(opts.onBuildListDependencyGraph, [repo, token, options], { ok: true, mode: "list" });
+    }
+  };
+}
+
+function createGraphqlStub(opts, graphqlCalls) {
+  const fallback = { remaining: 4990, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 0 };
+  return {
+    fetchRateLimitGraphql(token) {
+      graphqlCalls.push({ method: "fetchRateLimitGraphql", token });
+      return invokeOrDefault(opts.onFetchRateLimit, [token], fallback);
     }
   };
 }
@@ -75,6 +87,7 @@ function createBackgroundEnv(options) {
   const importedScripts = [];
   const listeners = [];
   const builderCalls = [];
+  const graphqlCalls = [];
 
   const chrome = {
     storage: { local: storageStub.local },
@@ -107,6 +120,7 @@ function createBackgroundEnv(options) {
       return;
     }
     sandbox.GhDepGraphBuilder = createBuilderStub(opts, builderCalls);
+    sandbox.GhDepGraphGraphql = createGraphqlStub(opts, graphqlCalls);
   };
 
   vm.runInContext(BACKGROUND_SCRIPT, context, { filename: "background.js" });
@@ -118,6 +132,7 @@ function createBackgroundEnv(options) {
     storage: storageStub.store,
     storageCalls: storageStub.calls,
     builderCalls,
+    graphqlCalls,
     dispatchMessage: createDispatchHelper(listeners)
   };
 }

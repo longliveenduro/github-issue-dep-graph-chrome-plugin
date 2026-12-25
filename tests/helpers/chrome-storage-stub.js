@@ -1,7 +1,11 @@
 async function flushMicrotasks() {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function cloneKeys(keys) {
+  return Array.isArray(keys) ? Array.from(keys) : keys;
 }
 
 function hasOwn(obj, key) {
@@ -45,10 +49,22 @@ function createStorageLocalStub(options) {
   const opts = options || {};
   const store = Object.assign({}, opts.initialStorage || {});
   const calls = { get: [], set: [], remove: [] };
+  const changeListeners = [];
+
+  const onChanged = {
+    addListener(fn) {
+      changeListeners.push(fn);
+    }
+  };
+
+  function emitChange(changes, areaName) {
+    const area = areaName || "local";
+    for (const listener of changeListeners) listener(changes, area);
+  }
 
   const local = {
     get(keys, callback) {
-      calls.get.push(keys);
+      calls.get.push(cloneKeys(keys));
       if (typeof opts.onGet === "function") {
         return opts.onGet(keys, callback, store);
       }
@@ -56,17 +72,20 @@ function createStorageLocalStub(options) {
     },
     set(items, callback) {
       calls.set.push(Object.assign({}, items));
+      if (typeof opts.onSet === "function") {
+        return opts.onSet(items, callback, store);
+      }
       Object.assign(store, items);
       return resolveWithOptionalCallback(callback, undefined);
     },
     remove(keys, callback) {
-      calls.remove.push(keys);
+      calls.remove.push(cloneKeys(keys));
       deleteKeys(store, keys);
       return resolveWithOptionalCallback(callback, undefined);
     }
   };
 
-  return { local, store, calls };
+  return { local, onChanged, emitChange, store, calls };
 }
 
 module.exports = {

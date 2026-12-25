@@ -7,8 +7,14 @@ const {
   buildDetailRootQuery,
   buildBatchDependenciesQuery,
   buildNodeDependencyPageQuery,
+  buildRateLimitQuery,
+  normalizeRateLimit,
+  extractRateLimitFromHeaders,
+  extractRateLimit,
+  createRateLimitTracker,
   findFatalGraphqlError,
   postGraphql,
+  fetchRateLimitGraphql,
   statesForFilter,
   normalizeGraphqlState,
   mapGraphqlSummary,
@@ -288,4 +294,134 @@ test("fetchDetailRootGraphql, fetchBatchDependenciesGraphql, and fetchNodeDepend
   assert.deepEqual(paged.items.map((item) => item.number), [4]);
   assert.equal(paged.pagesUsed, 1);
   assert.equal(paged.truncated, true);
+});
+
+test("all GraphQL query builders include rateLimit selection and standalone query works", () => {
+  const queries = [
+    buildRepoIssuesQuery(),
+    buildSearchIssuesQuery(),
+    buildDetailRootQuery(),
+    buildBatchDependenciesQuery("both"),
+    buildNodeDependencyPageQuery("blockedBy"),
+    buildRateLimitQuery()
+  ];
+
+  for (const query of queries) {
+    assert.match(query, /rateLimit\s*\{/);
+    assert.match(query, /\bcost\b/);
+    assert.match(query, /\bremaining\b/);
+    assert.match(query, /\blimit\b/);
+    assert.match(query, /\bresetAt\b/);
+  }
+  assert.match(buildRateLimitQuery(), /query GraphqlRateLimit/);
+});
+
+test("normalizes and extracts rateLimit from GraphQL payloads and HTTP headers", () => {
+  assert.equal(normalizeRateLimit(null), null);
+  assert.equal(normalizeRateLimit({ remaining: -1, limit: 5000 }), null);
+  assert.equal(normalizeRateLimit({ remaining: 100, limit: 0 }), null);
+  assert.deepEqual(
+    normalizeRateLimit({ remaining: "4200", limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 3 }),
+    { remaining: 4200, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 3 }
+  );
+  assert.deepEqual(
+    normalizeRateLimit({ remaining: 10, limit: 5000, resetAt: 123, cost: -2 }),
+    { remaining: 10, limit: 5000, resetAt: "", cost: null }
+  );
+
+  const epochSeconds = 1798225200;
+  const headers = new Headers({
+    "X-RateLimit-Remaining": "4950",
+    "X-RateLimit-Limit": "5000",
+    "X-RateLimit-Reset": String(epochSeconds)
+  });
+  assert.deepEqual(extractRateLimitFromHeaders(headers), {
+    remaining: 4950,
+    limit: 5000,
+    resetAt: new Date(epochSeconds * 1000).toISOString(),
+    cost: null
+  });
+  assert.equal(extractRateLimitFromHeaders(null), null);
+
+  assert.deepEqual(
+    extractRateLimit(
+      { rateLimit: { remaining: 4800, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 } },
+      headers
+    ),
+    { remaining: 4800, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 }
+  );
+  assert.equal(extractRateLimit({}, headers).remaining, 4950);
+});
+
+test("createRateLimitTracker handles concurrent out-of-order entries and window resets", () => {
+  const tracker = createRateLimitTracker();
+  assert.equal(tracker.snapshot(), null);
+
+  tracker.record(null);
+  tracker.record({ remaining: 4990, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 2 });
+  tracker.record({ remaining: 4995, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 1 });
+  tracker.record({ remaining: 4985, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 3 });
+  assert.deepEqual(tracker.snapshot(), {
+    remaining: 4985,
+    limit: 5000,
+    resetAt: "2026-12-25T19:00:00Z",
+    cost: 6
+  });
+
+  tracker.record({ remaining: 5000, limit: 5000, resetAt: "2026-12-25T20:00:00Z", cost: null });
+  assert.deepEqual(tracker.snapshot(), {
+    remaining: 5000,
+    limit: 5000,
+    resetAt: "2026-12-25T20:00:00Z",
+    cost: 6
+  });
+});
+
+test("postGraphql reports rateLimit on success, HTTP errors, and HTTP 200 RATE_LIMITED errors", async () => {
+  const seen = [];
+  const record = (entry) => seen.push(entry);
+
+  const okMock = createGraphqlMock(() => jsonResponse({
+    data: { ok: true, rateLimit: { remaining: 4900, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 1 } }
+  }));
+  const data = await postGraphql("query { ok }", {}, "tok", okMock.fetchImpl, record);
+  assert.equal(data.ok, true);
+  assert.equal(seen[0].remaining, 4900);
+
+  const limitHeaders = {
+    "X-RateLimit-Remaining": "0",
+    "X-RateLimit-Limit": "5000",
+    "X-RateLimit-Reset": "1798225200"
+  };
+  const httpErrMock = createGraphqlMock(() => jsonResponse({}, 403, limitHeaders));
+  await assert.rejects(() => postGraphql("query { ok }", {}, "tok", httpErrMock.fetchImpl, record), /API-Limit/);
+  assert.equal(seen[1].remaining, 0);
+
+  const gqlErrMock = createGraphqlMock(() => jsonResponse(
+    { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] },
+    200,
+    limitHeaders
+  ));
+  await assert.rejects(() => postGraphql("query { ok }", {}, "tok", gqlErrMock.fetchImpl, record), /rate limit/i);
+  assert.equal(seen[2].remaining, 0);
+});
+
+test("fetchRateLimitGraphql returns observed rate limit and fails when missing", async () => {
+  const okMock = createGraphqlMock(() => jsonResponse({
+    data: { rateLimit: { remaining: 4999, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 0 } }
+  }));
+  const rateLimit = await fetchRateLimitGraphql("tok", { fetchImpl: okMock.fetchImpl });
+  assert.deepEqual(rateLimit, {
+    remaining: 4999,
+    limit: 5000,
+    resetAt: "2026-12-25T19:00:00Z",
+    cost: 0
+  });
+  assert.match(okMock.calls[0].body.query, /GraphqlRateLimit/);
+
+  const missingMock = createGraphqlMock(() => jsonResponse({ data: {} }));
+  await assert.rejects(
+    () => fetchRateLimitGraphql("tok", { fetchImpl: missingMock.fetchImpl }),
+    /Rate-Limit-Daten/
+  );
 });
