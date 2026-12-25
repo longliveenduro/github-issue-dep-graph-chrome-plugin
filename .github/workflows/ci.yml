@@ -16,3 +16,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npm run package
+      - name: Verify packaged ZIP and checksum
+        run: |
+          ZIP_FILE="$(find dist -maxdepth 1 -name '*.zip' -print -quit)"
+          test -n "$ZIP_FILE"
+          unzip -t "$ZIP_FILE"
+          (cd dist && sha256sum -c "$(basename "$ZIP_FILE").sha256")

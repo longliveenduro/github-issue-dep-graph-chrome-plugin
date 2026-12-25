@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release-Tag (z. B. v1.5.1; leer = aus manifest.json ableiten)"
+        required: false
+        type: string
+      create_release:
+        description: "Veröffentlichtes GitHub Release anlegen/aktualisieren (false = nur Build- und Artefakt-Prüfung)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          else
+            if [ -n "${INPUT_TAG}" ]; then
+              TAG_NAME="${INPUT_TAG}"
+            else
+              TAG_NAME="v$(node -p 'require("./manifest.json").version')"
+            fi
+            if [ "${INPUT_CREATE_RELEASE}" = "true" ]; then
+              SHOULD_RELEASE="true"
+            else
+              SHOULD_RELEASE="false"
+            fi
+          fi
+          node scripts/validate-manifest.js --tag "$TAG_NAME"
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "should_release=${SHOULD_RELEASE}"
+          } >> "$GITHUB_OUTPUT"
+      - run: npm run package
+      - name: Verify packaged ZIP and checksum
+        id: verify
+        run: |
+          ZIP_FILE="$(find dist -maxdepth 1 -name '*.zip' -print -quit)"
+          test -n "$ZIP_FILE"
+          SHA_FILE="${ZIP_FILE}.sha256"
+          test -f "$SHA_FILE"
+          unzip -t "$ZIP_FILE"
+          (cd dist && sha256sum -c "$(basename "$SHA_FILE")")
+          {
+            echo "zip_file=${ZIP_FILE}"
+            echo "sha_file=${SHA_FILE}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-extension-${{ steps.meta.outputs.tag_name }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          ZIP_FILE: ${{ steps.verify.outputs.zip_file }}
+          SHA_FILE: ${{ steps.verify.outputs.sha_file }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$ZIP_FILE" "$SHA_FILE" --clobber
+          else
+            gh release create "$TAG_NAME" "$ZIP_FILE" "$SHA_FILE" \
+              --target "${GITHUB_SHA}" \
+              --title "$TAG_NAME" \
+              --generate-notes
+          fi

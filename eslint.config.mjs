@@ -1,6 +1,6 @@
 export default [
   {
-    ignores: ["node_modules/**"]
+    ignores: ["node_modules/**", "dist/**"]
   },
   {
     files: ["**/*.js"],
@@ -82,6 +82,22 @@ export default [
     }
   },
   {
+    files: ["scripts/**/*.js"],
+    languageOptions: {
+      globals: {
+        require: "readonly",
+        module: "readonly",
+        exports: "readonly",
+        __dirname: "readonly",
+        __filename: "readonly",
+        process: "readonly",
+        console: "readonly",
+        Buffer: "readonly",
+        Uint32Array: "readonly"
+      }
+    }
+  },
+  {
     files: ["tests/**/*.js"],
     languageOptions: {
       globals: {
@@ -90,6 +106,7 @@ export default [
         __dirname: "readonly",
         process: "readonly",
         console: "readonly",
+        Buffer: "readonly",
         URL: "readonly",
         URLSearchParams: "readonly",
         Response: "readonly",
