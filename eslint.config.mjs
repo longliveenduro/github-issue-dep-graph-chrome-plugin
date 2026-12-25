@@ -113,5 +113,20 @@ export default [
         Headers: "readonly"
       }
     }
+  },
+  {
+    files: ["tests/e2e/**/*.js"],
+    languageOptions: {
+      globals: {
+        document: "readonly",
+        window: "readonly",
+        history: "readonly",
+        CustomEvent: "readonly",
+        chrome: "readonly",
+        getComputedStyle: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly"
+      }
+    }
   }
 ];

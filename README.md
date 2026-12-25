@@ -76,6 +76,15 @@ npm run check
 
 `npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`), anschließend die Manifest-Validierung (`npm run validate:manifest`) und danach die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, `rateLimit`-Tracking, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js`, Packaging-/Manifest-Tests in `tests/package.test.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
 
+### E2E-Smoke-Tests (Playwright / Headless Chromium)
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+`npm run test:e2e` erzeugt zunächst über `npm run package` das bereinigte Extension-Verzeichnis `dist/unpacked/` und führt anschließend `tests/e2e/extension.e2e.test.js` in Headless Chromium aus. Sämtliche GitHub-HTML-Seiten sowie REST- und GraphQL-Aufrufe gegen `https://api.github.com/*` werden vollständig über Playwright-Route-Interception (inkl. Service-Worker-Netzwerkereignissen) gemockt – es sind keine Live-Requests nötig. In `.github/workflows/ci.yml` läuft der Test als eigener CI-Job `e2e`.
+
 ## Paketierung & Release
 
 ```bash
