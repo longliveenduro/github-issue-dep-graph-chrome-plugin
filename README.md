@@ -70,4 +70,4 @@ npm install
 npm run check
 ```
 
-`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting sowie `jsdom`-basierte DOM-/UI-Tests für `content.js` und SPA-Navigation) aus.
+`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`) und anschließend die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
