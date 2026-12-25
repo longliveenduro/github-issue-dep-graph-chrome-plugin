@@ -395,3 +395,57 @@ test("displays empty state message on issue detail page without dependencies", (
     "Für dieses Issue wurden keine Abhängigkeiten in beide Richtungen gefunden."
   );
 });
+
+test("displays GraphQL-Batch mode indicator in list and detail status", (t) => {
+  const listEnv = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  listEnv.byId("launcher").click();
+  listEnv.pendingRequests[0].respond(makeListResponse({
+    nodes: [makeNode(1), makeNode(2)],
+    edges: [{ from: "octocat/hello-world#1", to: "octocat/hello-world#2" }],
+    apiMode: "graphql",
+    fallbackUsed: false
+  }));
+  assert.match(listEnv.byId("status").textContent, /· Modus: GraphQL-Batch$/);
+  assert.equal(listEnv.byId("status").title, "");
+
+  const detailEnv = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues/42"
+  });
+  detailEnv.byId("launcher").click();
+  detailEnv.pendingRequests[0].respond(makeDetailResponse({
+    rootId: "octocat/hello-world#42",
+    nodes: [makeNode(42, { depth: 0 })],
+    edges: [],
+    apiMode: "graphql",
+    fallbackUsed: false
+  }));
+  assert.match(detailEnv.byId("status").textContent, /· Modus: GraphQL-Batch$/);
+});
+
+test("displays REST-Fallback status with tooltip reason and clears tooltip on next normal load", (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  env.pendingRequests[0].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "rest",
+    fallbackUsed: true,
+    fallbackReason: "API rate limit exceeded"
+  }));
+  assert.match(env.byId("status").textContent, /· Modus: REST-Fallback \(GraphQL fehlgeschlagen\)/);
+  assert.equal(env.byId("status").title, "GraphQL-Fehler: API rate limit exceeded");
+
+  env.byId("reload").click();
+  env.pendingRequests[1].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "graphql",
+    fallbackUsed: false
+  }));
+  assert.match(env.byId("status").textContent, /· Modus: GraphQL-Batch$/);
+  assert.equal(env.byId("status").title, "");
+});
