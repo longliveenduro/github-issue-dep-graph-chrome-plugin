@@ -1,0 +1,127 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { flushMicrotasks, createStorageLocalStub } = require("./chrome-storage-stub.js");
+
+const ROOT_DIR = path.join(__dirname, "..", "..");
+const BACKGROUND_SCRIPT = fs.readFileSync(path.join(ROOT_DIR, "background.js"), "utf8");
+
+function invokeOrDefault(handler, repo, token, fallback) {
+  return typeof handler === "function" ? handler(repo, token) : Promise.resolve(fallback);
+}
+
+function createBuilderStub(opts, builderCalls) {
+  return {
+    buildDependencyGraph(repo, token) {
+      builderCalls.push({ method: "buildDependencyGraph", repo, token });
+      return invokeOrDefault(opts.onBuildDependencyGraph, repo, token, { ok: true, mode: "issue" });
+    },
+    buildListDependencyGraph(repo, token) {
+      builderCalls.push({ method: "buildListDependencyGraph", repo, token });
+      return invokeOrDefault(opts.onBuildListDependencyGraph, repo, token, { ok: true, mode: "list" });
+    }
+  };
+}
+
+function runImportedScript(context, scriptPath) {
+  const code = fs.readFileSync(path.join(ROOT_DIR, scriptPath), "utf8");
+  vm.runInContext(code, context, { filename: scriptPath });
+}
+
+function cloneMessagePayload(payload) {
+  return payload === undefined ? undefined : JSON.parse(JSON.stringify(payload));
+}
+
+function createDispatchHelper(listeners) {
+  return async function dispatchMessage(message, sender) {
+    const listener = listeners[0];
+    const sendResponseCalls = [];
+    let resolveResponse;
+    const responsePromise = new Promise((resolve) => {
+      resolveResponse = resolve;
+    });
+
+    function sendResponse(payload) {
+      const serialized = cloneMessagePayload(payload);
+      sendResponseCalls.push(serialized);
+      resolveResponse(serialized);
+    }
+
+    const returned = listener(message, sender || {}, sendResponse);
+    if (returned !== true) {
+      await flushMicrotasks();
+      return {
+        returned,
+        responded: sendResponseCalls.length > 0,
+        response: sendResponseCalls[0],
+        sendResponseCalls
+      };
+    }
+
+    const response = await responsePromise;
+    await flushMicrotasks();
+    return {
+      returned,
+      responded: true,
+      response,
+      sendResponseCalls
+    };
+  };
+}
+
+function createBackgroundEnv(options) {
+  const opts = options || {};
+  const storageStub = createStorageLocalStub(opts);
+  const importedScripts = [];
+  const listeners = [];
+  const builderCalls = [];
+
+  const chrome = {
+    storage: { local: storageStub.local },
+    runtime: {
+      onMessage: {
+        addListener(fn) {
+          listeners.push(fn);
+        }
+      }
+    }
+  };
+
+  const sandbox = {
+    chrome,
+    console,
+    URL,
+    URLSearchParams,
+    Response,
+    Headers,
+    fetch: opts.fetchImpl
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+
+  const context = vm.createContext(sandbox);
+  sandbox.importScripts = (...paths) => {
+    importedScripts.push(...paths);
+    if (opts.loadRealScripts === true) {
+      for (const scriptPath of paths) runImportedScript(context, scriptPath);
+      return;
+    }
+    sandbox.GhDepGraphBuilder = createBuilderStub(opts, builderCalls);
+  };
+
+  vm.runInContext(BACKGROUND_SCRIPT, context, { filename: "background.js" });
+
+  return {
+    context: sandbox,
+    importedScripts,
+    listeners,
+    storage: storageStub.store,
+    storageCalls: storageStub.calls,
+    builderCalls,
+    dispatchMessage: createDispatchHelper(listeners)
+  };
+}
+
+module.exports = {
+  createBackgroundEnv
+};
