@@ -9,7 +9,7 @@ export default [
       sourceType: "script"
     },
     rules: {
-      complexity: ["error", { max: 8 }],
+      complexity: ["error", { max: 7 }],
       "max-depth": ["error", 3],
       "max-nested-callbacks": ["error", 3],
       "no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],
@@ -78,11 +78,12 @@ export default [
     }
   },
   {
-    files: ["tests/**/*.test.js"],
+    files: ["tests/**/*.js"],
     languageOptions: {
       globals: {
         require: "readonly",
         module: "readonly",
+        __dirname: "readonly",
         process: "readonly",
         console: "readonly",
         URL: "readonly",
@@ -90,9 +91,6 @@ export default [
         Response: "readonly",
         Headers: "readonly"
       }
-    },
-    rules: {
-      "max-nested-callbacks": ["error", 4]
     }
   }
 ];
