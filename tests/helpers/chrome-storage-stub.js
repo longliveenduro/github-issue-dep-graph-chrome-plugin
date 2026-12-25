@@ -80,6 +80,9 @@ function createStorageLocalStub(options) {
     },
     remove(keys, callback) {
       calls.remove.push(cloneKeys(keys));
+      if (typeof opts.onRemove === "function") {
+        return opts.onRemove(keys, callback, store);
+      }
       deleteKeys(store, keys);
       return resolveWithOptionalCallback(callback, undefined);
     }

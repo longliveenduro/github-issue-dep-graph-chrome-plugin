@@ -13,6 +13,15 @@ function createRuntimeStub(onMessage) {
   const sentMessages = [];
   const pendingRequests = [];
 
+  function withLastError(errorMessage, fn) {
+    lastError = errorMessage ? { message: errorMessage } : null;
+    try {
+      return fn();
+    } finally {
+      lastError = null;
+    }
+  }
+
   const runtime = {
     get lastError() {
       return lastError;
@@ -23,12 +32,9 @@ function createRuntimeStub(onMessage) {
       const request = {
         message: serialized,
         respond(response, errorMessage) {
-          lastError = errorMessage ? { message: errorMessage } : null;
-          try {
+          withLastError(errorMessage, () => {
             if (typeof callback === "function") callback(response);
-          } finally {
-            lastError = null;
-          }
+          });
         }
       };
       pendingRequests.push(request);
@@ -39,7 +45,12 @@ function createRuntimeStub(onMessage) {
     }
   };
 
-  return { runtime, sentMessages, pendingRequests };
+  return { runtime, sentMessages, pendingRequests, withLastError };
+}
+
+function bindStorageHook(hook, helpers) {
+  if (typeof hook !== "function") return undefined;
+  return (arg, callback, store) => hook(arg, callback, store, helpers);
 }
 
 function createPopupEnv(options) {
@@ -50,8 +61,13 @@ function createPopupEnv(options) {
   });
   const win = dom.window;
   const doc = win.document;
-  const storageStub = createStorageLocalStub(opts);
   const runtimeStub = createRuntimeStub(opts.onMessage);
+  const hookHelpers = { withLastError: runtimeStub.withLastError };
+  const storageStub = createStorageLocalStub(Object.assign({}, opts, {
+    onGet: bindStorageHook(opts.onGet, hookHelpers),
+    onSet: bindStorageHook(opts.onSet, hookHelpers),
+    onRemove: bindStorageHook(opts.onRemove, hookHelpers)
+  }));
 
   win.chrome = {
     storage: {
@@ -76,6 +92,7 @@ function createPopupEnv(options) {
     emitStorageChange: storageStub.emitChange,
     sentMessages: runtimeStub.sentMessages,
     pendingRequests: runtimeStub.pendingRequests,
+    tokenForm: doc.getElementById("token-form"),
     tokenInput: doc.getElementById("token"),
     saveButton: doc.getElementById("save"),
     removeButton: doc.getElementById("remove"),

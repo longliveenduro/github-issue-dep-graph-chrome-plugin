@@ -1,13 +1,104 @@
+const tokenForm = document.getElementById("token-form");
 const tokenInput = document.getElementById("token");
+const removeButton = document.getElementById("remove");
 const loadModeSelect = document.getElementById("load-mode");
 const checkRateLimitButton = document.getElementById("check-rate-limit");
 const rateLimitValue = document.getElementById("rate-limit-value");
 const rateLimitMeta = document.getElementById("rate-limit-meta");
 const status = document.getElementById("status");
 
+const EMPTY_TOKEN_WARNING = "Bitte einen Token eintragen oder auf Entfernen klicken.";
+const FALLBACK_STORAGE_ERROR = "Unbekannter Speicherfehler.";
+const FALLBACK_RATE_LIMIT_ERROR = "Rate-Limit konnte nicht abgerufen werden.";
+
 let savedToken = "";
+let savedLoadMode = "auto";
 let currentRateLimit = null;
 let checkingRateLimit = false;
+
+function setStatus(message, kind) {
+  status.textContent = message;
+  if (!message) {
+    delete status.dataset.kind;
+    status.className = "";
+    status.setAttribute("role", "status");
+    return;
+  }
+  const normalizedKind = kind || "info";
+  status.dataset.kind = normalizedKind;
+  status.className = `status-${normalizedKind}`;
+  status.setAttribute("role", normalizedKind === "error" ? "alert" : "status");
+}
+
+function getRuntimeLastError() {
+  const runtime = chrome.runtime;
+  const lastError = runtime && runtime.lastError;
+  if (!lastError) return "";
+  return lastError.message || FALLBACK_STORAGE_ERROR;
+}
+
+function readErrorMessage(error) {
+  if (typeof error === "string") return error.trim();
+  return error && typeof error.message === "string" ? error.message.trim() : "";
+}
+
+function formatStorageError(prefix, error) {
+  return `${prefix}: ${readErrorMessage(error) || FALLBACK_STORAGE_ERROR}`;
+}
+
+function normalizeStorageError(error) {
+  if (error instanceof Error) return error;
+  return new Error(readErrorMessage(error) || FALLBACK_STORAGE_ERROR);
+}
+
+function createStorageFinisher(onSuccess, onError) {
+  let settled = false;
+  return {
+    succeed(value) {
+      if (settled) return;
+      settled = true;
+      onSuccess(value);
+    },
+    fail(error) {
+      if (settled) return;
+      settled = true;
+      onError(normalizeStorageError(error));
+    }
+  };
+}
+
+function handleStorageCallback(finisher, value) {
+  const lastError = getRuntimeLastError();
+  if (lastError) {
+    finisher.fail(new Error(lastError));
+    return;
+  }
+  finisher.succeed(value);
+}
+
+function attachStoragePromise(maybePromise, finisher, onValue) {
+  if (!maybePromise || typeof maybePromise.then !== "function") return;
+  maybePromise.then(onValue, (error) => {
+    finisher.fail(error);
+  });
+}
+
+function invokeStorage(method, arg, onSuccess, onError) {
+  const finisher = createStorageFinisher(onSuccess, onError);
+  const onValue = (value) => handleStorageCallback(finisher, value);
+  try {
+    const maybePromise = chrome.storage.local[method](arg, onValue);
+    attachStoragePromise(maybePromise, finisher, onValue);
+  } catch (error) {
+    finisher.fail(error);
+  }
+}
+
+function storageAsync(method, arg) {
+  return new Promise((resolve, reject) => {
+    invokeStorage(method, arg, resolve, reject);
+  });
+}
 
 function normalizeLoadMode(value) {
   return value === "rest" ? "rest" : "auto";
@@ -92,95 +183,158 @@ function renderRateLimit() {
 function applyInitialStorage(stored) {
   const data = stored || {};
   if (typeof data.githubToken === "string") {
-    tokenInput.value = data.githubToken;
     savedToken = data.githubToken.trim();
+    tokenInput.value = savedToken;
   }
-  loadModeSelect.value = normalizeLoadMode(data.loadMode);
+  savedLoadMode = normalizeLoadMode(data.loadMode);
+  loadModeSelect.value = savedLoadMode;
   currentRateLimit = isValidRateLimit(data.graphqlRateLimit) ? data.graphqlRateLimit : null;
   renderRateLimit();
 }
 
+function handleInitialStorageError(error) {
+  savedToken = "";
+  savedLoadMode = "auto";
+  currentRateLimit = null;
+  loadModeSelect.value = savedLoadMode;
+  renderRateLimit();
+  setStatus(formatStorageError("Einstellungen konnten nicht geladen werden", error), "error");
+}
+
 function fallbackRateLimitError(response) {
-  return (response && response.error) || "Rate-Limit konnte nicht abgerufen werden.";
+  return (response && response.error) || FALLBACK_RATE_LIMIT_ERROR;
 }
 
 function rateLimitErrorMessage(response) {
-  if (chrome.runtime.lastError) {
-    return `Erweiterungsfehler: ${chrome.runtime.lastError.message}`;
-  }
+  const lastError = getRuntimeLastError();
+  if (lastError) return `Erweiterungsfehler: ${lastError}`;
   if (!response || !response.ok) return fallbackRateLimitError(response);
-  return isValidRateLimit(response.rateLimit) ? "" : "Rate-Limit konnte nicht abgerufen werden.";
+  return isValidRateLimit(response.rateLimit) ? "" : FALLBACK_RATE_LIMIT_ERROR;
 }
 
 function handleRateLimitResponse(response) {
   checkingRateLimit = false;
   const errorMessage = rateLimitErrorMessage(response);
   if (errorMessage) {
-    status.textContent = errorMessage;
+    setStatus(errorMessage, "error");
     renderRateLimit();
     return;
   }
   currentRateLimit = response.rateLimit;
   renderRateLimit();
-  status.textContent = "GraphQL-Rate-Limit aktualisiert.";
+  setStatus("GraphQL-Rate-Limit aktualisiert.", "success");
+}
+
+function applyLoadModeChange(change) {
+  if (!change) return;
+  savedLoadMode = normalizeLoadMode(change.newValue);
+  loadModeSelect.value = savedLoadMode;
+}
+
+function applyRateLimitChange(change) {
+  if (!change) return;
+  const nextLimit = change.newValue;
+  currentRateLimit = isValidRateLimit(nextLimit) ? nextLimit : null;
+  renderRateLimit();
 }
 
 function applyLocalStorageChange(changes, areaName) {
   if (areaName !== "local" || !changes) return;
-  if (changes.loadMode) {
-    loadModeSelect.value = normalizeLoadMode(changes.loadMode.newValue);
-  }
-  if (changes.graphqlRateLimit) {
-    const nextLimit = changes.graphqlRateLimit.newValue;
-    currentRateLimit = isValidRateLimit(nextLimit) ? nextLimit : null;
+  applyLoadModeChange(changes.loadMode);
+  applyRateLimitChange(changes.graphqlRateLimit);
+}
+
+async function resetRateLimitOnTokenChange(previousToken, token) {
+  if (!previousToken || previousToken === token) return true;
+  try {
+    await storageAsync("remove", "graphqlRateLimit");
+    currentRateLimit = null;
+    return true;
+  } catch (error) {
     renderRateLimit();
+    setStatus(
+      formatStorageError("Token gespeichert, aber Rate-Limit-Cache konnte nicht zurückgesetzt werden", error),
+      "error"
+    );
+    return false;
   }
 }
 
-chrome.storage.local.get(["githubToken", "loadMode", "graphqlRateLimit"], applyInitialStorage);
+async function handleTokenSave() {
+  const token = tokenInput.value.trim();
+  if (!token) {
+    setStatus(EMPTY_TOKEN_WARNING, "warn");
+    return;
+  }
+  const previousToken = savedToken;
+  try {
+    await storageAsync("set", { githubToken: token });
+  } catch (error) {
+    setStatus(formatStorageError("Token konnte nicht gespeichert werden", error), "error");
+    return;
+  }
+  tokenInput.value = token;
+  savedToken = token;
+  const cacheCleared = await resetRateLimitOnTokenChange(previousToken, token);
+  if (!cacheCleared) return;
+  renderRateLimit();
+  setStatus("Token lokal gespeichert.", "success");
+}
+
+async function handleTokenRemove() {
+  try {
+    await storageAsync("remove", ["githubToken", "graphqlRateLimit"]);
+  } catch (error) {
+    setStatus(formatStorageError("Token konnte nicht entfernt werden", error), "error");
+    return;
+  }
+  savedToken = "";
+  currentRateLimit = null;
+  tokenInput.value = "";
+  renderRateLimit();
+  setStatus("Token entfernt.", "success");
+}
+
+async function handleLoadModeChange() {
+  const mode = normalizeLoadMode(loadModeSelect.value);
+  try {
+    await storageAsync("set", { loadMode: mode });
+  } catch (error) {
+    loadModeSelect.value = savedLoadMode;
+    setStatus(formatStorageError("Lademodus konnte nicht gespeichert werden", error), "error");
+    return;
+  }
+  savedLoadMode = mode;
+  loadModeSelect.value = mode;
+  const message = mode === "rest"
+    ? "Lademodus gespeichert: Nur REST."
+    : "Lademodus gespeichert: Auto (GraphQL mit Token).";
+  setStatus(message, "success");
+}
+
+invokeStorage(
+  "get",
+  ["githubToken", "loadMode", "graphqlRateLimit"],
+  applyInitialStorage,
+  handleInitialStorageError
+);
 
 if (chrome.storage && chrome.storage.onChanged && typeof chrome.storage.onChanged.addListener === "function") {
   chrome.storage.onChanged.addListener(applyLocalStorageChange);
 }
 
-document.getElementById("save").addEventListener("click", async () => {
-  const token = tokenInput.value.trim();
-  if (!token) {
-    status.textContent = "Bitte einen Token eintragen oder auf Entfernen klicken.";
-    return;
-  }
-  await chrome.storage.local.set({ githubToken: token });
-  if (savedToken && savedToken !== token) {
-    await chrome.storage.local.remove("graphqlRateLimit");
-    currentRateLimit = null;
-  }
-  savedToken = token;
-  renderRateLimit();
-  status.textContent = "Token lokal gespeichert.";
+tokenForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  handleTokenSave();
 });
 
-document.getElementById("remove").addEventListener("click", async () => {
-  await chrome.storage.local.remove(["githubToken", "graphqlRateLimit"]);
-  savedToken = "";
-  currentRateLimit = null;
-  tokenInput.value = "";
-  renderRateLimit();
-  status.textContent = "Token entfernt.";
-});
-
-loadModeSelect.addEventListener("change", async () => {
-  const mode = normalizeLoadMode(loadModeSelect.value);
-  loadModeSelect.value = mode;
-  await chrome.storage.local.set({ loadMode: mode });
-  status.textContent = mode === "rest"
-    ? "Lademodus gespeichert: Nur REST."
-    : "Lademodus gespeichert: Auto (GraphQL mit Token).";
-});
+removeButton.addEventListener("click", handleTokenRemove);
+loadModeSelect.addEventListener("change", handleLoadModeChange);
 
 checkRateLimitButton.addEventListener("click", () => {
   if (checkingRateLimit || !savedToken) return;
   checkingRateLimit = true;
   renderRateLimit();
-  status.textContent = "Prüfe GraphQL-Rate-Limit …";
+  setStatus("Prüfe GraphQL-Rate-Limit …", "info");
   chrome.runtime.sendMessage({ type: "CHECK_GRAPHQL_RATE_LIMIT" }, handleRateLimitResponse);
 });

@@ -8,6 +8,7 @@
     body { width: 320px; margin: 0; padding: 16px; color: #1f2328; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     h1 { margin: 0 0 8px; font-size: 16px; }
     p { color: #59636e; line-height: 1.45; }
+    form { margin: 0; }
     label { display: block; margin: 14px 0 6px; font-weight: 600; }
     input, select { width: 100%; box-sizing: border-box; border: 1px solid #d0d7de; border-radius: 6px; padding: 8px; font: inherit; background: #fff; color: #1f2328; }
     button { margin-top: 10px; border: 1px solid #1f883d; border-radius: 6px; background: #1f883d; color: white; padding: 8px 10px; cursor: pointer; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -24,7 +25,11 @@
     .rate-limit-value.warn { color: #9a6700; }
     .rate-limit-value.exhausted { color: #cf222e; }
     .rate-limit-meta { margin-top: 4px; font-size: 11px; color: #59636e; line-height: 1.4; }
-    #status { min-height: 18px; margin-top: 10px; color: #116329; }
+    #status { min-height: 18px; margin-top: 10px; color: #59636e; }
+    #status[data-kind="success"] { color: #116329; }
+    #status[data-kind="warn"] { color: #9a6700; font-weight: 600; }
+    #status[data-kind="error"] { color: #cf222e; font-weight: 600; }
+    #status[data-kind="info"] { color: #59636e; }
     .note { border-top: 1px solid #d8dee4; margin-top: 14px; padding-top: 10px; font-size: 11px; }
     a { color: #0969da; }
   </style>
@@ -32,11 +37,13 @@
 <body>
   <h1>GitHub Issue Dependency Graph</h1>
   <p>Auf GitHub-Issue-Seiten und Issue-Übersichten erscheint unten rechts die Schaltfläche „Abhängigkeiten“.</p>
-  <label for="token">Optionaler GitHub-Token</label>
-  <input id="token" type="password" autocomplete="off" placeholder="github_pat_…">
-  <button id="save" type="button">Token speichern</button>
-  <button id="remove" class="secondary" type="button">Entfernen</button>
-  <div id="status" role="status"></div>
+  <form id="token-form">
+    <label for="token">Optionaler GitHub-Token</label>
+    <input id="token" type="password" autocomplete="off" placeholder="github_pat_…">
+    <button id="save" type="submit">Token speichern</button>
+    <button id="remove" class="secondary" type="button">Entfernen</button>
+  </form>
+  <div id="status" role="status" aria-live="polite"></div>
   <div class="section">
     <label for="load-mode">Lademodus</label>
     <select id="load-mode">
