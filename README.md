@@ -72,9 +72,12 @@ Der Token, die Lademodus-Auswahl (`loadMode`) und der letzte Rate-Limit-Stand (`
 ```bash
 npm install
 npm run check
+npm run test:coverage
 ```
 
-`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`), anschließend die Manifest-Validierung (`npm run validate:manifest`) und danach die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. GraphQL-Query-Bau, `rateLimit`-Tracking, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js`, Packaging-/Manifest-Tests in `tests/package.test.js`, Release-Vorbereitungs-Tests in `tests/release-prepare.test.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
+`npm run check` führt zuerst ESLint (inkl. zyklomatischer Komplexitätsgrenze `max: 6`, `max-depth: 2` und `max-nested-callbacks: 2`), anschließend die Manifest-Validierung (`npm run validate:manifest`) und danach die Tests (`node --test tests/*.test.js` – Unit-Tests für `lib/` inkl. `tests/github-api.test.js`, GraphQL-Query-Bau, `rateLimit`-Tracking, Mapping, Pagination, Fallback, Zoom/Pan und Pfad-Highlighting, Service-Worker-Tests für `background.js`, Packaging-/Manifest-Tests in `tests/package.test.js`, Release-Vorbereitungs-Tests in `tests/release-prepare.test.js` sowie `jsdom`-basierte DOM-/UI-Tests für `content.js`, `popup.js` und SPA-Navigation) aus.
+
+`npm run test:coverage` führt die Test-Suite über Node 20s eingebautes `--experimental-test-coverage` ohne zusätzliche npm-Abhängigkeiten aus (inkl. der VM-geladenen Laufzeitdateien `background.js`, `content.js` und `popup.js`). In `.github/workflows/ci.yml` wird der Bericht im Job `check` im Log und als GitHub Actions Step Summary ausgegeben (informativ, ohne harten Abbruch-Schwellenwert).
 
 ### E2E-Smoke-Tests (Playwright / Headless Chromium)
 

@@ -4,7 +4,8 @@ const vm = require("node:vm");
 const { flushMicrotasks, createStorageLocalStub } = require("./chrome-storage-stub.js");
 
 const ROOT_DIR = path.join(__dirname, "..", "..");
-const BACKGROUND_SCRIPT = fs.readFileSync(path.join(ROOT_DIR, "background.js"), "utf8");
+const BACKGROUND_SCRIPT_PATH = path.join(ROOT_DIR, "background.js");
+const BACKGROUND_SCRIPT = fs.readFileSync(BACKGROUND_SCRIPT_PATH, "utf8");
 
 function invokeOrDefault(handler, args, fallback) {
   return typeof handler === "function" ? handler(...args) : Promise.resolve(fallback);
@@ -36,8 +37,9 @@ function createGraphqlStub(opts, graphqlCalls) {
 }
 
 function runImportedScript(context, scriptPath) {
-  const code = fs.readFileSync(path.join(ROOT_DIR, scriptPath), "utf8");
-  vm.runInContext(code, context, { filename: scriptPath });
+  const fullPath = path.join(ROOT_DIR, scriptPath);
+  const code = fs.readFileSync(fullPath, "utf8");
+  vm.runInContext(code, context, { filename: fullPath });
 }
 
 function cloneMessagePayload(payload) {
@@ -123,7 +125,7 @@ function createBackgroundEnv(options) {
     sandbox.GhDepGraphGraphql = createGraphqlStub(opts, graphqlCalls);
   };
 
-  vm.runInContext(BACKGROUND_SCRIPT, context, { filename: "background.js" });
+  vm.runInContext(BACKGROUND_SCRIPT, context, { filename: BACKGROUND_SCRIPT_PATH });
 
   return {
     context: sandbox,

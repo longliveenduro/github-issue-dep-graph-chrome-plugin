@@ -14,10 +14,13 @@ const SCRIPT_FILES = [
   "content.js"
 ];
 
-const LOADED_SCRIPTS = SCRIPT_FILES.map((relativePath) => ({
-  filename: relativePath,
-  code: fs.readFileSync(path.join(ROOT_DIR, relativePath), "utf8")
-}));
+const LOADED_SCRIPTS = SCRIPT_FILES.map((relativePath) => {
+  const fullPath = path.join(ROOT_DIR, relativePath);
+  return {
+    filename: fullPath,
+    code: fs.readFileSync(fullPath, "utf8")
+  };
+});
 
 function createRafQueue() {
   let nextId = 1;

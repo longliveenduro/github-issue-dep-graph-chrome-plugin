@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Dedicated unit test suite `tests/github-api.test.js` (with `appendCapped` exported from `lib/github-api.js`), zero-dependency `npm run test:coverage` script using Node 20 `--experimental-test-coverage`, absolute VM harness filenames so `background.js`, `content.js`, and `popup.js` appear in coverage reports, and CI coverage summary output in `.github/workflows/ci.yml` (#18).
 - Zero-dependency release preparation script (`npm run release:prepare`) with Chrome MV3 version bumping, `CHANGELOG.md` management, atomic updates with rollback, and dry-run support (#24).
 - Deterministic Chrome extension packaging script (`npm run package`), MV3 manifest validator (`npm run validate:manifest`), and tag-based GitHub Release workflow (#6).
 - Headless Chromium Playwright E2E smoke test suite (`npm run test:e2e`) and dedicated CI job (#9).
