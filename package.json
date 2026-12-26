@@ -5,6 +5,7 @@
   "description": "Chrome extension to visualize GitHub issue dependencies on issue detail and issues list pages.",
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage tests/*.test.js",
     "lint": "eslint .",
     "validate:manifest": "node scripts/validate-manifest.js",
     "package": "node scripts/package-extension.js",

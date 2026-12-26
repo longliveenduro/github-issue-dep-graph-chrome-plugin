@@ -6,7 +6,8 @@ const { flushMicrotasks, createStorageLocalStub } = require("./chrome-storage-st
 
 const ROOT_DIR = path.join(__dirname, "..", "..");
 const POPUP_HTML = fs.readFileSync(path.join(ROOT_DIR, "popup.html"), "utf8");
-const POPUP_SCRIPT = fs.readFileSync(path.join(ROOT_DIR, "popup.js"), "utf8");
+const POPUP_SCRIPT_PATH = path.join(ROOT_DIR, "popup.js");
+const POPUP_SCRIPT = fs.readFileSync(POPUP_SCRIPT_PATH, "utf8");
 
 function createRuntimeStub(onMessage) {
   let lastError = null;
@@ -77,7 +78,7 @@ function createPopupEnv(options) {
     runtime: runtimeStub.runtime
   };
 
-  vm.runInContext(POPUP_SCRIPT, dom.getInternalVMContext(), { filename: "popup.js" });
+  vm.runInContext(POPUP_SCRIPT, dom.getInternalVMContext(), { filename: POPUP_SCRIPT_PATH });
 
   function destroy() {
     win.close();
