@@ -493,3 +493,102 @@ test("handles chrome.storage.local.set errors on loadMode change and reverts sel
     assertStatus(env.status, item.expected, "error", "alert");
   }
 });
+
+test("covers error message fallbacks, double-settled storage calls, invalid dates, and click guards", async (t) => {
+  let forceEmptyLastError = false;
+  const emptyLastErrEnv = createManagedPopup(t, {
+    initialStorage: { githubToken: "ghp_tok" },
+    onSet: (_arg, callback) => {
+      forceEmptyLastError = true;
+      try {
+        callback();
+      } finally {
+        forceEmptyLastError = false;
+      }
+    }
+  });
+  Object.defineProperty(emptyLastErrEnv.window.chrome.runtime, "lastError", {
+    get: () => (forceEmptyLastError ? { message: "" } : null),
+    configurable: true
+  });
+  emptyLastErrEnv.tokenInput.value = "ghp_next";
+  emptyLastErrEnv.saveButton.click();
+  await emptyLastErrEnv.flushMicrotasks();
+  assertStatus(
+    emptyLastErrEnv.status,
+    "Token konnte nicht gespeichert werden: Unbekannter Speicherfehler.",
+    "error",
+    "alert"
+  );
+
+  const stringErrEnv = createManagedPopup(t, { onGet: rejectWith("  Custom error  ") });
+  await stringErrEnv.flushMicrotasks();
+  assertStatus(stringErrEnv.status, "Einstellungen konnten nicht geladen werden: Custom error", "error", "alert");
+
+  const objErrEnv = createManagedPopup(t, { onGet: rejectWith({ message: 42 }) });
+  await objErrEnv.flushMicrotasks();
+  assertStatus(
+    objErrEnv.status,
+    "Einstellungen konnten nicht geladen werden: Unbekannter Speicherfehler.",
+    "error",
+    "alert"
+  );
+
+  const doubleSuccessEnv = createManagedPopup(t, {
+    initialStorage: { githubToken: "ghp_tok" },
+    onSet: (_arg, callback) => {
+      callback();
+      return Promise.resolve();
+    }
+  });
+  doubleSuccessEnv.tokenInput.value = "ghp_next";
+  doubleSuccessEnv.saveButton.click();
+  await doubleSuccessEnv.flushMicrotasks();
+  assertStatus(doubleSuccessEnv.status, SAVED_STATUS, "success");
+
+  const doubleFailEnv = createManagedPopup(t, {
+    initialStorage: { githubToken: "ghp_tok" },
+    onSet: (_arg, callback, _store, helpers) => {
+      helpers.withLastError("First fail", () => callback());
+      return Promise.reject(new Error("Second fail"));
+    }
+  });
+  doubleFailEnv.tokenInput.value = "ghp_next";
+  doubleFailEnv.saveButton.click();
+  await doubleFailEnv.flushMicrotasks();
+  assertStatus(doubleFailEnv.status, "Token konnte nicht gespeichert werden: First fail", "error", "alert");
+
+  const invalidDateEnv = createManagedPopup(t, {
+    initialStorage: {
+      githubToken: "ghp_tok",
+      graphqlRateLimit: { remaining: 100, limit: 5000, resetAt: "not-a-date", cost: 0 }
+    }
+  });
+  assert.equal(invalidDateEnv.rateLimitMeta.textContent, "");
+
+  const undefinedStoreEnv = createManagedPopup(t, {
+    onGet: (_arg, callback) => callback(undefined)
+  });
+  await undefinedStoreEnv.flushMicrotasks();
+  assert.equal(undefinedStoreEnv.tokenInput.value, "");
+  assert.equal(undefinedStoreEnv.loadModeSelect.value, "auto");
+
+  undefinedStoreEnv.checkRateLimitButton.dispatchEvent(new undefinedStoreEnv.window.Event("click"));
+  assert.equal(undefinedStoreEnv.sentMessages.length, 0);
+
+  const badRespEnv = createManagedPopup(t, { initialStorage: { githubToken: "ghp_tok" } });
+  badRespEnv.checkRateLimitButton.click();
+  badRespEnv.checkRateLimitButton.dispatchEvent(new badRespEnv.window.Event("click"));
+  assert.equal(badRespEnv.sentMessages.length, 1);
+
+  badRespEnv.pendingRequests[0].respond({ ok: false });
+  assertStatus(badRespEnv.status, "Rate-Limit konnte nicht abgerufen werden.", "error", "alert");
+
+  badRespEnv.checkRateLimitButton.click();
+  badRespEnv.pendingRequests[1].respond({ ok: true, rateLimit: { remaining: "bad", limit: 0 } });
+  assertStatus(badRespEnv.status, "Rate-Limit konnte nicht abgerufen werden.", "error", "alert");
+
+  badRespEnv.emitStorageChange(null, "local");
+  badRespEnv.emitStorageChange({ loadMode: { newValue: "rest" } }, "local");
+  assert.equal(badRespEnv.loadModeSelect.value, "rest");
+});

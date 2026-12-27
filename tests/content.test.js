@@ -739,3 +739,114 @@ test("syncs panel data-theme with GitHub html[data-color-mode] live", async (t) 
   await env.flushAll();
   assert.equal(env.byId("panel").getAttribute("data-theme"), null);
 });
+
+test("uses bounding rect anchor for wheel zoom, guards mouse/focus/key events, and recovers host", async (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  env.pendingRequests[0].respond(makeListResponse({
+    nodes: [makeNode(1), makeNode(2)],
+    edges: [
+      { from: "octocat/hello-world#1", to: "octocat/hello-world#2" },
+      { from: "octocat/hello-world#1", to: "octocat/hello-world#999" }
+    ]
+  }));
+
+  const viewport = env.byId("viewport");
+  setViewportSize(viewport, 600, 400);
+  viewport.getBoundingClientRect = () => ({ left: 10, top: 20, width: 600, height: 400 });
+  viewport.scrollLeft = 100;
+  viewport.scrollTop = 50;
+  viewport.dispatchEvent(new env.window.WheelEvent("wheel", {
+    deltaY: -120,
+    clientX: 110,
+    clientY: 70,
+    ctrlKey: true,
+    cancelable: true,
+    bubbles: true
+  }));
+  assert.equal(env.byId("zoom-reset").textContent, "110%");
+  assert.ok(viewport.scrollLeft > 100);
+  assert.ok(viewport.scrollTop > 50);
+
+  const canvas = env.byId("canvas");
+  const card1 = getCard(env, "octocat/hello-world#1");
+  const card2 = getCard(env, "octocat/hello-world#2");
+  canvas.dispatchEvent(new env.window.MouseEvent("mouseleave", { bubbles: false }));
+  card1.dispatchEvent(new env.window.MouseEvent("mousedown", { button: 2, clientX: 50, clientY: 50, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mousemove", { clientX: 10, clientY: 10, bubbles: true }));
+  assert.equal(viewport.classList.contains("panning"), false);
+
+  card1.dispatchEvent(new env.window.MouseEvent("mousedown", { button: 0, clientX: 100, clientY: 100, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mousemove", { clientX: 80, clientY: 90, bubbles: true }));
+  card2.dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mousemove", { clientX: 70, clientY: 85, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent("mouseup", { bubbles: true }));
+  assert.equal(card2.classList.contains("hl-active"), false);
+
+  card1.dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  card1.dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  canvas.dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  assert.equal(card1.classList.contains("hl-active"), false);
+
+  card1.dispatchEvent(new env.window.FocusEvent("focusout", { bubbles: true }));
+  card1.dispatchEvent(new env.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  card1.focus();
+  card1.dispatchEvent(new env.window.FocusEvent("focusin", { bubbles: true }));
+  card1.dispatchEvent(new env.window.FocusEvent("focusin", { bubbles: true }));
+  card1.dispatchEvent(new env.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(card1.classList.contains("hl-active"), true);
+  card1.dispatchEvent(new env.window.FocusEvent("focusout", { bubbles: true, relatedTarget: card2 }));
+  assert.equal(card1.classList.contains("hl-active"), true);
+  card1.dispatchEvent(new env.window.FocusEvent("focusout", { bubbles: true, relatedTarget: env.byId("close") }));
+  assert.equal(card1.classList.contains("hl-active"), false);
+
+  card1.focus();
+  card1.dispatchEvent(new env.window.FocusEvent("focusin", { bubbles: true }));
+  card1.dispatchEvent(new env.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(card1.classList.contains("hl-active"), false);
+
+  const orphan = env.document.createElement("a");
+  orphan.className = "node";
+  orphan.dataset.nodeId = "octocat/hello-world#999";
+  canvas.appendChild(orphan);
+  orphan.dispatchEvent(new env.window.MouseEvent("mouseover", { bubbles: true }));
+  assert.equal(canvas.classList.contains("is-highlighting"), false);
+
+  env.byId("launcher").click();
+  assert.equal(env.byId("panel").hidden, true);
+
+  env.byId("reload").click();
+  env.pendingRequests[1].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "rest",
+    fallbackUsed: true,
+    fallbackReason: ""
+  }));
+  assert.equal(env.byId("status").title, "");
+
+  env.window.history.pushState({}, "", "/octocat/hello-world/pulls");
+  env.document.dispatchEvent(new env.window.Event("turbo:load"));
+  env.document.dispatchEvent(new env.window.Event("turbo:load"));
+  await env.flushAll();
+  assert.equal(env.getHost(), null);
+
+  const brokenHost = env.document.createElement("div");
+  brokenHost.id = "gh-issue-dependency-graph-host";
+  env.document.documentElement.appendChild(brokenHost);
+  await env.navigate("/octocat/hello-world/issues", "turbo:load");
+  assert.ok(env.getHost().shadowRoot);
+
+  await env.navigate("/octocat/hello-world/pulls", "turbo:load");
+  const preExistingHost = env.document.createElement("div");
+  preExistingHost.id = "gh-issue-dependency-graph-host";
+  const preShadow = preExistingHost.attachShadow({ mode: "open" });
+  preShadow.innerHTML = "<section id='panel'><strong id='heading-title'></strong><span id='meta'></span><span id='legend-root'></span><span id='legend-text'></span><button id='toggle-isolated'></button></section>";
+  env.document.documentElement.appendChild(preExistingHost);
+  env.document.documentElement.setAttribute("data-color-mode", "dark");
+  await env.navigate("/octocat/hello-world/issues/7", "turbo:load");
+  assert.equal(env.getHost(), preExistingHost);
+  assert.equal(preShadow.getElementById("panel").getAttribute("data-theme"), "dark");
+});

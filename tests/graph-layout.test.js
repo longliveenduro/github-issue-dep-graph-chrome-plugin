@@ -4,6 +4,7 @@ const {
   layoutDetailGraph,
   findComponents,
   assignTopologicalLayers,
+  orderLayers,
   layoutListGraph,
   edgePath
 } = require("../lib/graph-layout.js");
@@ -91,4 +92,66 @@ test("edgePath generates distinct SVG paths for downward, same-row, and upward e
   assert.match(sameRow, /^M .+ Q /);
   assert.match(upward, /^M .+ C /);
   assert.notEqual(downward, upward);
+});
+
+test("covers empty graphs, NaN depth, component tie-breaks, cycle degrees, and barycenter ordering", () => {
+  const emptyDetail = layoutDetailGraph([]);
+  assert.equal(emptyDetail.positions.size, 0);
+  assert.ok(emptyDetail.width > 0 && emptyDetail.height > 0);
+
+  const nanDepth = layoutDetailGraph([node(1, NaN), node(2, 0)]);
+  assert.equal(nanDepth.positions.get("o/r#1").y, nanDepth.positions.get("o/r#2").y);
+
+  const emptyList = layoutListGraph([], []);
+  assert.equal(emptyList.positions.size, 0);
+  assert.ok(emptyList.width > 0 && emptyList.height > 0);
+
+  const equalComps = findComponents(
+    [node(5), node(6), node(1), node(2)],
+    [
+      { from: "o/r#5", to: "o/r#6" },
+      { from: "o/r#1", to: "o/r#2" },
+      { from: "o/r#1", to: "o/r#999" }
+    ]
+  );
+  assert.equal(equalComps.length, 2);
+  assert.equal(equalComps[0].nodes[0].number, 1);
+
+  const cycleNodes = [node(1, 0, "b", "r"), node(2, 0, "a", "x"), node(3, 0, "a", "y")];
+  const cycleLayers = assignTopologicalLayers(cycleNodes, [
+    { from: "b/r#1", to: "a/x#2" },
+    { from: "a/x#2", to: "a/y#3" },
+    { from: "a/y#3", to: "b/r#1" },
+    { from: "b/r#1", to: "a/y#3" }
+  ]);
+  assert.equal(cycleLayers.size, 3);
+
+  const orderNodes = [node(10), node(20), node(30), node(40), node(50)];
+  const orderEdges = [
+    { from: "o/r#10", to: "o/r#40" },
+    { from: "o/r#20", to: "o/r#30" }
+  ];
+  const layers = new Map([
+    ["o/r#10", 0],
+    ["o/r#20", 0],
+    ["o/r#30", 1],
+    ["o/r#40", 1],
+    ["o/r#50", 1]
+  ]);
+  const ordered = orderLayers(orderNodes, orderEdges, layers);
+  assert.deepEqual(
+    ordered.get(1).map((item) => item.number),
+    [40, 30, 50]
+  );
+
+  const tieLayers = new Map([["o/r#1", 0], ["o/r#2", 1], ["o/r#3", 1]]);
+  const tieOrdered = orderLayers(
+    [node(1), node(3), node(2)],
+    [{ from: "o/r#1", to: "o/r#2" }, { from: "o/r#1", to: "o/r#3" }],
+    tieLayers
+  );
+  assert.deepEqual(tieOrdered.get(1).map((item) => item.number), [2, 3]);
+
+  const sameRowLeft = edgePath({ x: 250, y: 100 }, { x: 0, y: 100 });
+  assert.match(sameRowLeft, /^M 250 .+ Q .+ 196 /);
 });

@@ -425,3 +425,114 @@ test("fetchRateLimitGraphql returns observed rate limit and fails when missing",
     /Rate-Limit-Daten/
   );
 });
+
+test("rejects missing repository, search, and issue payload sections", async () => {
+  const nullRepoMock = createGraphqlMock(() => jsonResponse({ data: { repository: null } }));
+  await assert.rejects(
+    () => fetchRepoIssuesGraphql("o", "r", "open", "tok", { fetchImpl: nullRepoMock.fetchImpl }),
+    /Repository oder Issues/
+  );
+  await assert.rejects(
+    () => fetchDetailRootGraphql("o", "r", 1, "tok", { fetchImpl: nullRepoMock.fetchImpl }),
+    /Issue konnte/
+  );
+
+  const emptyRepoMock = createGraphqlMock(() => jsonResponse({ data: { repository: {} } }));
+  await assert.rejects(
+    () => fetchRepoIssuesGraphql("o", "r", "open", "tok", { fetchImpl: emptyRepoMock.fetchImpl }),
+    /Repository oder Issues/
+  );
+  await assert.rejects(
+    () => fetchDetailRootGraphql("o", "r", 1, "tok", { fetchImpl: emptyRepoMock.fetchImpl }),
+    /Issue konnte/
+  );
+
+  const emptySearchMock = createGraphqlMock(() => jsonResponse({ data: {} }));
+  await assert.rejects(
+    () => fetchSearchIssuesGraphql("repo:o/r is:issue", "tok", { fetchImpl: emptySearchMock.fetchImpl }),
+    /Suchergebnis/
+  );
+});
+
+test("covers rate-limit, header, error, and pagination edge cases", async () => {
+  assert.equal(normalizeRateLimit({ remaining: "   ", limit: 5000 }), null);
+  assert.equal(normalizeRateLimit({ remaining: {}, limit: 5000 }), null);
+  assert.equal(normalizeRateLimit({ remaining: 10, limit: 5000, cost: Infinity }).cost, null);
+
+  const badResetHeaders = new Headers({
+    "X-RateLimit-Remaining": "10",
+    "X-RateLimit-Limit": "5000",
+    "X-RateLimit-Reset": "0"
+  });
+  assert.equal(extractRateLimitFromHeaders(badResetHeaders).resetAt, "");
+
+  const tracker = createRateLimitTracker();
+  tracker.record({ remaining: 4000, limit: 5000, resetAt: "2026-12-25T20:00:00Z", cost: null });
+  tracker.record({ remaining: 3000, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: null });
+  assert.deepEqual(tracker.snapshot(), {
+    remaining: 4000,
+    limit: 5000,
+    resetAt: "2026-12-25T20:00:00Z",
+    cost: null
+  });
+
+  assert.equal(findFatalGraphqlError({ data: { nodes: [] }, errors: [null] }), null);
+  assert.equal(
+    findFatalGraphqlError({ data: { nodes: [] }, errors: [{ type: "NOT_FOUND", path: ["nodes", "foo"] }] }).type,
+    "NOT_FOUND"
+  );
+  assert.deepEqual(statesForFilter(null), ["OPEN"]);
+
+  const seen = [];
+  const noLimitMock = createGraphqlMock(() => jsonResponse({ data: null }));
+  assert.deepEqual(await postGraphql("query { ok }", {}, "tok", noLimitMock.fetchImpl, (e) => seen.push(e)), {});
+  assert.equal(seen.length, 0);
+
+  const fallbackErrMock = createGraphqlMock(() => jsonResponse({ data: null, errors: [{}] }));
+  await assert.rejects(() => postGraphql("query { ok }", {}, "tok", fallbackErrMock.fetchImpl), /GraphQL-Fehler von GitHub/);
+
+  const cappedMock = createGraphqlMock(() => jsonResponse({
+    data: {
+      repository: {
+        issues: makeConnection([makeGqlIssue("o", "r", 1), makeGqlIssue("o", "r", 2)], true, "c1")
+      }
+    }
+  }));
+  const capped = await fetchRepoIssuesGraphql("o", "r", "open", "tok", { fetchImpl: cappedMock.fetchImpl, maxItems: 1 });
+  assert.equal(capped.issues.length, 1);
+  assert.equal(capped.truncated, true);
+
+  const missingNodesMock = createGraphqlMock(() => jsonResponse({
+    data: { repository: { issues: { pageInfo: { hasNextPage: true, endCursor: null } } } }
+  }));
+  const missingNodes = await fetchRepoIssuesGraphql("o", "r", "open", "tok", { fetchImpl: missingNodesMock.fetchImpl });
+  assert.deepEqual(missingNodes, { issues: [], truncated: true });
+
+  const nullConnsMock = createGraphqlMock(() => jsonResponse({
+    data: {
+      repository: {
+        issue: makeGqlIssue("o", "r", 1, {
+          blockedBy: null,
+          blocking: { nodes: null, pageInfo: null }
+        })
+      }
+    }
+  }));
+  const detailNull = await fetchDetailRootGraphql("o", "r", 1, "tok", { fetchImpl: nullConnsMock.fetchImpl });
+  assert.deepEqual(detailNull.blockedBy.items, []);
+  assert.deepEqual(detailNull.blocking.items, []);
+
+  const blockingBatchMock = createGraphqlMock(() => jsonResponse({ data: {} }));
+  assert.deepEqual(await fetchBatchDependenciesGraphql(["I_1"], "blocking", "tok", { fetchImpl: blockingBatchMock.fetchImpl }), []);
+
+  assert.deepEqual(await fetchNodeDependencyPagesGraphql("I_1", "blockedBy", "", "tok", {}), {
+    items: [],
+    pagesUsed: 0,
+    truncated: false
+  });
+  const missingNodeMock = createGraphqlMock(() => jsonResponse({ data: { node: null } }));
+  assert.deepEqual(
+    await fetchNodeDependencyPagesGraphql("I_1", "blockedBy", "c1", "tok", { fetchImpl: missingNodeMock.fetchImpl }),
+    { items: [], pagesUsed: 1, truncated: true }
+  );
+});
