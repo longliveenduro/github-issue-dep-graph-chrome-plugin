@@ -25,6 +25,8 @@ const {
   updateChangelogContent
 } = require("../scripts/lib/changelog-manager");
 const {
+  createDefaultGitClient,
+  buildNextSteps,
   formatSummary,
   prepareRelease
 } = require("../scripts/lib/release-preparer");
@@ -482,4 +484,127 @@ test("CLI rolls back existing files when npm run check fails inside temp git rep
   assert.equal(readText(rootDir, "package-lock.json"), beforeLock);
   assert.equal(readText(rootDir, "CHANGELOG.md"), initialChangelog);
   assert.equal(runGitIn(rootDir, ["status", "--porcelain"]), "");
+});
+
+test("release-preparer rejects missing, invalid, non-object, and non-string-version JSON files", (t) => {
+  const missingDir = makeTempDir(t);
+  assert.throws(
+    () => prepareRelease({ rootDir: missingDir, target: "patch", gitClient: createFakeGitClient(), commandRunner: createFakeRunner([]) }),
+    /Unable to read manifest\.json/
+  );
+
+  const invalidJsonDir = makeTempDir(t);
+  writeFile(invalidJsonDir, "manifest.json", "{broken");
+  assert.throws(
+    () => prepareRelease({ rootDir: invalidJsonDir, target: "patch", gitClient: createFakeGitClient(), commandRunner: createFakeRunner([]) }),
+    /Invalid JSON in manifest\.json/
+  );
+
+  const arrayDir = makeTempDir(t);
+  writeFile(arrayDir, "manifest.json", "[]");
+  assert.throws(
+    () => prepareRelease({ rootDir: arrayDir, target: "patch", gitClient: createFakeGitClient(), commandRunner: createFakeRunner([]) }),
+    /must be a JSON object/
+  );
+
+  const badVersionDir = makeTempDir(t);
+  buildExtensionFixture(badVersionDir);
+  writeFile(badVersionDir, "manifest.json", JSON.stringify({ manifest_version: 3, version: 123 }));
+  assert.throws(
+    () => prepareRelease({ rootDir: badVersionDir, target: "patch", gitClient: createFakeGitClient(), commandRunner: createFakeRunner([]) }),
+    /must define a string version/
+  );
+});
+
+test("default git client handles non-git directories, tags, and detached HEAD", (t) => {
+  const nonGitDir = makeTempDir(t);
+  buildExtensionFixture(nonGitDir);
+  const nonGit = createDefaultGitClient(nonGitDir);
+  assert.equal(nonGit.isGitRepo(), false);
+  assert.throws(() => nonGit.getDirtyFiles(), /Unable to inspect git working tree status/);
+  assert.equal(nonGit.getCurrentBranch(), "main");
+  assert.deepEqual(nonGit.getCommitsSinceLastTag(), []);
+  assert.throws(
+    () => prepareRelease({ rootDir: nonGitDir, target: "patch", gitClient: nonGit, commandRunner: createFakeRunner([]) }),
+    /not inside a git repository/
+  );
+
+  const gitDir = makeTempDir(t);
+  initGitFixture(gitDir);
+  runGitIn(gitDir, ["tag", "v1.2.3"]);
+  writeFile(gitDir, "README.md", "# Release notes\n");
+  commitAll(gitDir, "feat: after tag");
+  runGitIn(gitDir, ["checkout", "--detach", "HEAD"]);
+
+  const git = createDefaultGitClient(gitDir);
+  assert.equal(git.isGitRepo(), true);
+  assert.equal(git.tagExists("v1.2.3"), true);
+  assert.equal(git.getCurrentBranch(), "main");
+  assert.deepEqual(git.getCommitsSinceLastTag(), ["feat: after tag"]);
+});
+
+test("handles >5 dirty file preview, --allow-dirty CLI flag, v1 lockfiles, and empty branch fallback", (t) => {
+  const rootDir = makeTempDir(t);
+  buildExtensionFixture(rootDir, { includeLock: false });
+  writeFile(rootDir, "package-lock.json", `${JSON.stringify({ name: "test-ext", version: "1.2.3", lockfileVersion: 1 }, null, 2)}\n`);
+
+  const manyDirty = [" M a.js", " M b.js", " M c.js", " M d.js", " M e.js", " M f.js", " M g.js"];
+  assert.throws(
+    () => prepareRelease({
+      rootDir,
+      target: "patch",
+      gitClient: createFakeGitClient({ getDirtyFiles: () => manyDirty }),
+      commandRunner: createFakeRunner([])
+    }),
+    /\.\.\. \(\+2 more\)/
+  );
+
+  const v1Result = prepareRelease({
+    rootDir,
+    target: "patch",
+    date: "2026-12-26",
+    gitClient: createFakeGitClient({ getCurrentBranch: () => "" }),
+    commandRunner: createFakeRunner([])
+  });
+  assert.equal(JSON.parse(readText(rootDir, "package-lock.json")).version, "1.2.4");
+  assert.equal(v1Result.nextSteps.includes("git push origin main"), true);
+  assert.equal(buildNextSteps("v1.2.4", ["manifest.json"], "").includes("git push origin main"), true);
+
+  const dirtyDir = makeTempDir(t);
+  initGitFixture(dirtyDir);
+  writeFile(dirtyDir, "extra.txt", "uncommitted\n");
+  const dryDirty = runCli(["patch", "--dry-run", "--allow-dirty", "--date", "2026-12-26", "--root", dirtyDir]);
+  assert.equal(dryDirty.status, 0, dryDirty.stderr);
+  assert.match(dryDirty.stdout, /\[DRY RUN\]/);
+});
+
+test("rolls back written files and cleans temp files on atomic rename error and silent command failure", (t) => {
+  const writeFailDir = makeTempDir(t);
+  buildExtensionFixture(writeFailDir, { includeLock: true });
+  const beforeManifest = readText(writeFailDir, "manifest.json");
+  const beforePkg = readText(writeFailDir, "package.json");
+  const beforeLock = readText(writeFailDir, "package-lock.json");
+  fs.mkdirSync(path.join(writeFailDir, "CHANGELOG.md"));
+
+  assert.throws(
+    () => prepareRelease({
+      rootDir: writeFailDir,
+      target: "patch",
+      date: "2026-12-26",
+      gitClient: createFakeGitClient(),
+      commandRunner: createFakeRunner([])
+    })
+  );
+  assert.equal(readText(writeFailDir, "manifest.json"), beforeManifest);
+  assert.equal(readText(writeFailDir, "package.json"), beforePkg);
+  assert.equal(readText(writeFailDir, "package-lock.json"), beforeLock);
+  assert.equal(listDirEntries(writeFailDir).some((name) => name.includes(".release-")), false);
+
+  const silentFailDir = makeTempDir(t);
+  initGitFixture(silentFailDir, { checkCmd: "node -e \"process.exit(1)\"" });
+  const failed = runCli(["patch", "--date", "2026-12-26", "--root", silentFailDir]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /npm run check failed/);
+  assert.match(failed.stderr, /rolled back/);
+  assert.equal(runGitIn(silentFailDir, ["status", "--porcelain"]), "");
 });

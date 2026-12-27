@@ -162,3 +162,35 @@ test("computePathHighlight ignores missing active node and resolveThemeMode norm
   assert.equal(resolveThemeMode(null), "auto");
   assert.equal(resolveThemeMode(undefined), "auto");
 });
+
+test("covers padding, invalid dimension/scroll inputs, unknown edges, and null graph inputs", () => {
+  assert.equal(computeFitZoom(1000, 500, 500, 500, 0), 0.5);
+  assert.equal(computeFitZoom(1000, 500, 564, 500, 32), 0.5);
+  assert.equal(computeFitZoom(1000, 500, 532, 500, -10), 0.5);
+  assert.equal(computeFitZoom(1000, 0, 800, 600), DEFAULT_ZOOM);
+  assert.equal(computeFitZoom(1000, 500, 800, 0), DEFAULT_ZOOM);
+
+  assert.deepEqual(
+    computeAnchoredScroll(1, 0, -5, NaN, NaN, undefined),
+    { scrollLeft: 0, scrollTop: 0 }
+  );
+  assert.deepEqual(
+    computeAnchoredScroll(1, 2, NaN, undefined, NaN, undefined),
+    { scrollLeft: 0, scrollTop: 0 }
+  );
+
+  const nodes = makeSimpleNodes(["a", "b"]);
+  const hl = computePathHighlight("a", nodes, [
+    { from: "a", to: "b" },
+    { from: "a", to: "missing" },
+    { from: "missing", to: "b" }
+  ]);
+  assert.equal(hl.edgeStates.size, 1);
+  assert.equal(hl.edgeStates.get("a->b"), "out");
+
+  assert.equal(computePathHighlight("a", null, null), null);
+  const noEdges = computePathHighlight("a", nodes, null);
+  assert.equal(noEdges.edgeStates.size, 0);
+  assert.equal(noEdges.incomingCount, 0);
+  assert.equal(noEdges.outgoingCount, 0);
+});

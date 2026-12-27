@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Expanded branch-coverage edge-case tests across `tests/package.test.js`, `tests/release-prepare.test.js`, `tests/content.test.js`, `tests/popup.test.js`, `tests/graph-builder.test.js`, `tests/graph-layout.test.js`, `tests/graph-interaction.test.js`, and `tests/github-graphql.test.js`, lifting every `scripts/` module above 90% branch coverage and every runtime module above 94% branch coverage without modifying production code (#33).
 - Dedicated unit test suite `tests/github-api.test.js` (with `appendCapped` exported from `lib/github-api.js`), zero-dependency `npm run test:coverage` script using Node 20 `--experimental-test-coverage`, absolute VM harness filenames so `background.js`, `content.js`, and `popup.js` appear in coverage reports, and CI coverage summary output in `.github/workflows/ci.yml` (#18).
 - Zero-dependency release preparation script (`npm run release:prepare`) with Chrome MV3 version bumping, `CHANGELOG.md` management, atomic updates with rollback, and dry-run support (#24).
 - Deterministic Chrome extension packaging script (`npm run package`), MV3 manifest validator (`npm run validate:manifest`), and tag-based GitHub Release workflow (#6).

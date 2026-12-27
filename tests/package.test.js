@@ -8,17 +8,22 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const {
+  isSafeRelativePath,
   validateChromeVersion,
   parseReleaseTag,
+  extractServiceWorkerImports,
+  extractPopupScripts,
   validateManifestObject,
   validateManifestFile
 } = require("../scripts/lib/manifest-validator");
 const {
+  compareCodePoints,
   createZipBuffer,
   listZipEntries,
   verifyZipBuffer
 } = require("../scripts/lib/zip-writer");
 const {
+  DEFAULT_PACKAGE_NAME,
   collectRuntimeFiles,
   assertNoForbiddenFiles,
   sha256Hex,
@@ -269,4 +274,241 @@ test("manifest validation and packaging CLIs return expected exit codes and arti
   assert.equal(fs.existsSync(path.join(outDir, EXPECTED_ZIP_NAME)), true);
   assert.equal(fs.existsSync(path.join(outDir, `${EXPECTED_ZIP_NAME}.sha256`)), true);
   assert.equal(fs.existsSync(path.join(outDir, "unpacked")), false);
+});
+
+function mutateZip(baseZip, mutator) {
+  const copy = Buffer.from(baseZip);
+  mutator(copy);
+  return copy;
+}
+
+function assertZipError(buffer, pattern) {
+  assert.throws(() => verifyZipBuffer(buffer), pattern);
+}
+
+test("zip-writer validates entries, supports string data, and handles trailing EOCD comments", () => {
+  assert.equal(compareCodePoints("a", "a"), 0);
+  const textZip = createZipBuffer([{ name: "hi.txt", data: "plain text" }]);
+  assert.equal(verifyZipBuffer(textZip)[0].data.toString("utf8"), "plain text");
+
+  assert.throws(() => createZipBuffer("not-array"), /must be an array/);
+  assert.throws(() => createZipBuffer([null]), /Invalid ZIP entry path/);
+  assert.throws(() => createZipBuffer([{ name: "../bad.txt", data: "x" }]), /Invalid ZIP entry path/);
+  assert.throws(
+    () => createZipBuffer([{ name: "a.txt", data: "1" }, { name: "a.txt", data: "2" }]),
+    /Duplicate ZIP entry path/
+  );
+
+  const baseZip = createZipBuffer([{ name: "a.bin", data: Buffer.from([1, 2, 3, 4]) }]);
+  const withComment = Buffer.concat([baseZip, Buffer.from("note")]);
+  assert.deepEqual(verifyZipBuffer(withComment)[0].data, Buffer.from([1, 2, 3, 4]));
+});
+
+test("zip-writer rejects truncated or corrupted EOCD, central directory, and local headers", () => {
+  const baseZip = createZipBuffer([{ name: "a.bin", data: Buffer.from([1, 2, 3, 4]) }]);
+  const centralOffset = 39;
+  const eocdOffset = 90;
+
+  assertZipError(Buffer.alloc(10), /too small/);
+  assertZipError(Buffer.alloc(32), /end-of-central-directory record not found/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(52, eocdOffset + 12)), /extends past EOCD/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(20, eocdOffset + 12)), /Truncated ZIP central directory header/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(0xdeadbeef, centralOffset)), /Invalid ZIP central directory signature/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt16LE(10, centralOffset + 30)), /Truncated ZIP central directory entry/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt16LE(0, eocdOffset + 10)), /Unexpected trailing bytes/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(0xdeadbeef, 0)), /Invalid local file header/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(20, centralOffset + 42)), /Invalid local file header/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(100, centralOffset + 20)), /Truncated payload/);
+  assertZipError(mutateZip(baseZip, (b) => {
+    b[30] = "b".charCodeAt(0);
+  }), /does not match central directory/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt16LE(99, centralOffset + 10)), /Unsupported compression method/);
+  assertZipError(mutateZip(baseZip, (b) => b.writeUInt32LE(99, centralOffset + 24)), /Size mismatch/);
+});
+
+test("manifest-validator checks safe paths and extracts imports and popup scripts", () => {
+  const invalidPaths = ["", null, "/abs", "a\\b", "c:a", "a\0b", "a//b", "./a", "../a"];
+  for (const relPath of invalidPaths) {
+    assert.equal(isSafeRelativePath(relPath), false, String(relPath));
+  }
+  assert.equal(isSafeRelativePath("lib/ok.js"), true);
+
+  const swSource = "// importScripts('ignored.js');\n/* importScripts(\"block.js\"); */\nimportScripts('a.js', \"b.js\");";
+  assert.deepEqual(extractServiceWorkerImports(swSource), ["a.js", "b.js"]);
+  assert.deepEqual(extractServiceWorkerImports(null), []);
+
+  const html = "<!-- <script src=\"ignored.js\"></script> --><script src=\"a.js\"></script><script src='b.js'></script><script src=c.js></script>";
+  assert.deepEqual(extractPopupScripts(html), ["a.js", "b.js", "c.js"]);
+  assert.deepEqual(extractPopupScripts(null), []);
+});
+
+test("manifest-validator rejects malformed manifest objects and optional section errors", () => {
+  assert.equal(validateManifestObject(null).ok, false);
+  assert.equal(validateManifestObject([]).ok, false);
+
+  const badTypes = validateManifestObject({
+    manifest_version: 3,
+    name: "X",
+    version: 123,
+    description: "Y",
+    permissions: "storage",
+    host_permissions: ["https://github.com/*", ""],
+    icons: 42,
+    background: "bad",
+    action: "bad",
+    content_scripts: [],
+    web_accessible_resources: "bad"
+  }, { expectedTag: "not-a-tag" });
+  assert.equal(badTypes.ok, false);
+  const badText = badTypes.errors.join("\n");
+  assert.match(badText, /non-empty string/);
+  assert.match(badText, /release tag/);
+  assert.match(badText, /permissions must be an array/);
+  assert.match(badText, /host_permissions entries/);
+  assert.match(badText, /icons must be a string/);
+  assert.match(badText, /content_scripts must be a non-empty array/);
+  assert.match(badText, /web_accessible_resources must be an array/);
+
+  const badEntries = validateManifestObject({
+    manifest_version: 3,
+    name: "X",
+    version: "1.0",
+    description: "Y",
+    icons: {},
+    action: { default_icon: { "0": "icons/icon16.png", small: "icons/icon.webp" } },
+    background: {},
+    content_scripts: ["bad", { matches: [], js: [""], css: ["styles.css", "../bad.css"] }],
+    web_accessible_resources: [null, { resources: "bad" }, { resources: ["icons/*.png", "icons/icon16.png", "../bad.png"] }]
+  });
+  assert.equal(badEntries.ok, false);
+  const entryText = badEntries.errors.join("\n");
+  assert.match(entryText, /icons must not be empty/);
+  assert.match(entryText, /size key "0"/);
+  assert.match(entryText, /size key "small"/);
+  assert.match(entryText, /raster icon format/);
+  assert.match(entryText, /content_scripts\[0\] must be an object/);
+  assert.match(entryText, /matches must be a non-empty array/);
+  assert.match(entryText, /safe relative path/);
+  assert.match(entryText, /web_accessible_resources\[0\]\.resources/);
+  assert.match(entryText, /web_accessible_resources\[1\]\.resources/);
+
+  const stringIconOk = validateManifestObject(
+    { manifest_version: 3, name: "X", version: "1.0", description: "Y", icons: "icons/icon16.png" },
+    { allowedFiles: new Set(["icons/icon16.png"]) }
+  );
+  assert.equal(stringIconOk.ok, true, stringIconOk.errors.join("; "));
+});
+
+test("manifest-validator handles missing/invalid JSON files and missing local script targets", (t) => {
+  const emptyDir = makeTempDir(t);
+  assert.match(validateManifestFile(emptyDir).errors[0], /unable to read manifest\.json/);
+
+  writeFixtureFile(emptyDir, "manifest.json", "{not-json");
+  assert.match(validateManifestFile(emptyDir).errors[0], /invalid JSON in manifest\.json/);
+
+  const noPkgDir = makeTempDir(t);
+  buildMinimalFixture(noPkgDir);
+  fs.rmSync(path.join(noPkgDir, "package.json"));
+  assert.equal(validateManifestFile(noPkgDir).ok, true);
+
+  writeFixtureFile(noPkgDir, "package.json", "{bad");
+  assert.match(validateManifestFile(noPkgDir).errors[0], /invalid JSON in package\.json/);
+
+  writeFixtureFile(noPkgDir, "package.json", "[]");
+  assert.equal(validateManifestFile(noPkgDir).ok, true);
+
+  writeFixtureFile(noPkgDir, "package.json", JSON.stringify({ name: "x", version: "9.9.9" }));
+  assert.equal(validateManifestFile(noPkgDir, { checkPackageVersion: false }).ok, true);
+  assert.equal(validateManifestFile(noPkgDir, { expectedVersion: "1.2.3" }).ok, true);
+
+  fs.rmSync(path.join(noPkgDir, "background.js"));
+  writeFixtureFile(noPkgDir, "popup.html", '<script src="missing-popup.js"></script>');
+  const missingScripts = validateManifestFile(noPkgDir, { checkPackageVersion: false });
+  assert.equal(missingScripts.ok, false);
+  assert.match(missingScripts.errors.join("\n"), /background\.js/);
+  assert.match(missingScripts.errors.join("\n"), /missing-popup\.js/);
+});
+
+test("packager skips missing, symlink, dot, and test files and rejects forbidden paths", (t) => {
+  const rootDir = makeTempDir(t);
+  buildMinimalFixture(rootDir);
+  fs.rmSync(path.join(rootDir, "background.js"));
+  fs.rmSync(path.join(rootDir, "popup.js"));
+  fs.symlinkSync(path.join(rootDir, "content.js"), path.join(rootDir, "popup.js"));
+  writeFixtureFile(rootDir, "lib/.hidden.js", "// hidden");
+  writeFixtureFile(rootDir, "lib/sample.test.js", "// test");
+  fs.mkdirSync(path.join(rootDir, "lib", "nested"));
+  fs.symlinkSync(path.join(rootDir, "content.js"), path.join(rootDir, "lib", "link.js"));
+  fs.rmSync(path.join(rootDir, "icons"), { recursive: true, force: true });
+
+  assert.deepEqual(collectRuntimeFiles(rootDir), [
+    "content.js",
+    "lib/helper.js",
+    "manifest.json",
+    "popup.html"
+  ]);
+
+  writeFixtureFile(rootDir, "icons", "regular-file-not-dir");
+  assert.equal(collectRuntimeFiles(rootDir).includes("icons/icon16.png"), false);
+
+  for (const forbidden of ["package.json", "lib/a.test.js", "tests/x.js", "lib/.env", "icons/icon.svg"]) {
+    assert.throws(() => assertNoForbiddenFiles([forbidden]), /Forbidden files/);
+  }
+});
+
+test("packageExtension falls back to default package name, supports omitted flags, and rejects bad manifests", (t) => {
+  const invalidDir = makeTempDir(t);
+  writeFixtureFile(invalidDir, "manifest.json", JSON.stringify({ manifest_version: 2 }));
+  assert.throws(() => packageExtension({ rootDir: invalidDir }), /Manifest validation failed/);
+
+  const fixtures = [
+    () => fs.rmSync(path.join(fixtureDir, "package.json")),
+    () => writeFixtureFile(fixtureDir, "package.json", JSON.stringify({ version: "1.2.3" })),
+    () => writeFixtureFile(fixtureDir, "package.json", JSON.stringify({ name: "!!!", version: "1.2.3" }))
+  ];
+  let fixtureDir;
+  for (const prepare of fixtures) {
+    fixtureDir = makeTempDir(t);
+    buildMinimalFixture(fixtureDir);
+    prepare();
+    const res = packageExtension({ rootDir: fixtureDir, writeUnpacked: false, writeChecksum: false });
+    assert.equal(res.zipFileName, `${DEFAULT_PACKAGE_NAME}-v1.2.3.zip`);
+    assert.equal(res.unpackedDir, null);
+    assert.equal(res.checksumPath, null);
+    assert.equal(path.dirname(res.zipPath), path.join(fixtureDir, "dist"));
+  }
+});
+
+test("packaging and manifest validator CLIs handle unpacked output, --root, and invalid flags", (t) => {
+  const outDir = makeTempDir(t);
+  const fixtureDir = makeTempDir(t);
+  buildMinimalFixture(fixtureDir);
+
+  const withUnpacked = runNodeScript("scripts/package-extension.js", ["--out-dir", outDir]);
+  assert.equal(withUnpacked.status, 0, withUnpacked.stderr);
+  assert.match(withUnpacked.stdout, /Unpacked:/);
+  assert.equal(fs.existsSync(path.join(outDir, "unpacked", "manifest.json")), true);
+
+  const pkgMissing = runNodeScript("scripts/package-extension.js", ["--out-dir"]);
+  assert.equal(pkgMissing.status, 1);
+  assert.match(pkgMissing.stderr, /Missing value for --out-dir/);
+
+  const pkgUnknown = runNodeScript("scripts/package-extension.js", ["--unknown"]);
+  assert.equal(pkgUnknown.status, 1);
+  assert.match(pkgUnknown.stderr, /Unknown argument: --unknown/);
+
+  const valRoot = runNodeScript("scripts/validate-manifest.js", ["--root", fixtureDir]);
+  assert.equal(valRoot.status, 0, valRoot.stderr);
+
+  const valTagMissing = runNodeScript("scripts/validate-manifest.js", ["--tag"]);
+  assert.equal(valTagMissing.status, 1);
+  assert.match(valTagMissing.stderr, /Missing value for --tag/);
+
+  const valRootMissing = runNodeScript("scripts/validate-manifest.js", ["--root"]);
+  assert.equal(valRootMissing.status, 1);
+  assert.match(valRootMissing.stderr, /Missing value for --root/);
+
+  const valUnknown = runNodeScript("scripts/validate-manifest.js", ["--unknown"]);
+  assert.equal(valUnknown.status, 1);
+  assert.match(valUnknown.stderr, /Unknown argument: --unknown/);
 });
