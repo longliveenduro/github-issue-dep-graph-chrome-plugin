@@ -16,21 +16,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - name: Run unit tests with coverage
-        run: |
-          set -o pipefail
-          COVERAGE_LOG="${RUNNER_TEMP:-/tmp}/coverage-report.txt"
-          npm run test:coverage | tee "$COVERAGE_LOG"
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            {
-              echo "## Test Coverage (Node 20)"
-              echo ""
-              echo '```text'
-              awk '/start of coverage report/,/end of coverage report/' "$COVERAGE_LOG" | sed -E 's/^(#|ℹ) //'
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          rm -f "$COVERAGE_LOG"
+      - name: Run unit tests with coverage gate
+        id: coverage
+        run: npm run test:coverage
+      - name: Upload filtered LCOV artifact
+        if: ${{ always() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov-node20
+          path: coverage/lcov.info
+          if-no-files-found: error
       - run: npm run package
       - name: Verify packaged ZIP and checksum
         run: |

@@ -1,6 +1,6 @@
 export default [
   {
-    ignores: ["node_modules/**", "dist/**"]
+    ignores: ["node_modules/**", "dist/**", "coverage/**"]
   },
   {
     files: ["**/*.js"],
@@ -83,6 +83,9 @@ export default [
   },
   {
     files: ["scripts/**/*.js"],
+    rules: {
+      complexity: ["error", { max: 5 }]
+    },
     languageOptions: {
       globals: {
         require: "readonly",

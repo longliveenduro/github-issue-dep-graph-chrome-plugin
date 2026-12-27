@@ -19,7 +19,7 @@ const ALLOWLIST_DIRS = [
   { dir: "icons", extensions: [".png"] }
 ];
 
-const FORBIDDEN_PREFIXES = ["node_modules/", "tests/", "scripts/", ".github/", ".git/", "dist/"];
+const FORBIDDEN_PREFIXES = ["node_modules/", "tests/", "scripts/", ".github/", ".git/", "dist/", "coverage/"];
 const FORBIDDEN_FILES = new Set([
   "package.json",
   "package-lock.json",
