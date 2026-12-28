@@ -43,7 +43,8 @@ function assertValidCardBox(box, label) {
 
 function assertValidEdges(edgeInfo, expectedKeys) {
   assert.ok(edgeInfo.svgBox, "Expected SVG edges bounding box");
-  assert.ok(edgeInfo.svgBox.width > 0 && edgeInfo.svgBox.height > 0);
+  assert.ok(edgeInfo.svgBox.width > 0);
+  assert.ok(edgeInfo.svgBox.height > 0);
   const actualKeys = edgeInfo.edges.map((edge) => edge.key).sort();
   assert.deepEqual(actualKeys, expectedKeys);
   for (const edge of edgeInfo.edges) {
