@@ -26,6 +26,10 @@ const TEST_TOKEN = "ghp_e2e_secret_token";
 
 let harness;
 
+function runE2eTest(title, fn) {
+  test(title, (t) => harness.runWithArtifacts(t.name, fn));
+}
+
 function assertCleanRun(pageErrors) {
   assert.deepEqual(harness.mockState.unexpectedRequests, []);
   assert.deepEqual(pageErrors, []);
@@ -75,13 +79,10 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await harness.clearStorage();
-  harness.mockState.apiRequests.length = 0;
-  harness.mockState.pageRequests.length = 0;
-  harness.mockState.unexpectedRequests.length = 0;
+  await harness.resetState();
 });
 
-test("issue detail page injects launcher, renders SVG edges, and positions cards topologically", async () => {
+runE2eTest("issue detail page injects launcher, renders SVG edges, and positions cards topologically", async () => {
   const { page, pageErrors } = await harness.openPage(DETAIL_URL);
   const launcher = shadowLocator(page, "#launcher");
   await launcher.waitFor({ state: "visible", timeout: 10000 });
@@ -120,7 +121,7 @@ test("issue detail page injects launcher, renders SVG edges, and positions cards
   await page.close();
 });
 
-test("issues list page renders graph, edges, and toggles isolated issues without extra requests", async () => {
+runE2eTest("issues list page renders graph, edges, and toggles isolated issues without extra requests", async () => {
   const { page, pageErrors } = await openAndLoadGraph(
     LIST_URL,
     "4 Issues im Filter · 2 im Graphen (0 Kontext) · 2 ohne Abhängigkeiten · 1 Kanten"
@@ -164,7 +165,7 @@ test("issues list page renders graph, edges, and toggles isolated issues without
   await page.close();
 });
 
-test("popup trims and persists token in real chrome.storage.local across reloads", async () => {
+runE2eTest("popup trims and persists token in real chrome.storage.local across reloads", async () => {
   const { page, pageErrors } = await harness.openPopup();
   assert.equal(await page.locator("#extension-version").textContent(), `v${REPO_MANIFEST.version}`);
   assert.equal(await page.locator("#extension-version").getAttribute("title"), `Version ${REPO_MANIFEST.version}`);
@@ -192,7 +193,7 @@ test("popup trims and persists token in real chrome.storage.local across reloads
   await page.close();
 });
 
-test("saved token enables GraphQL batch mode, syncs rate limit to popup, and clears on remove", async () => {
+runE2eTest("saved token enables GraphQL batch mode, syncs rate limit to popup, and clears on remove", async () => {
   const popup = await harness.openPopup();
   await saveTokenInPopup(popup.page, TEST_TOKEN);
 
@@ -226,7 +227,7 @@ test("saved token enables GraphQL batch mode, syncs rate limit to popup, and cle
   await closePages([detail.page, popup.page]);
 });
 
-test("syncs theme mode, zooms canvas, and handles SPA navigation in Chromium", async () => {
+runE2eTest("syncs theme mode, zooms canvas, and handles SPA navigation in Chromium", async () => {
   const { page, pageErrors } = await openAndLoadGraph(DETAIL_URL, "3 Issues");
   const panel = shadowLocator(page, "#panel");
   assert.equal(await panel.getAttribute("data-theme"), "light");

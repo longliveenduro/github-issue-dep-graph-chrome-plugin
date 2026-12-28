@@ -1,6 +1,6 @@
 export default [
   {
-    ignores: ["node_modules/**", "dist/**", "coverage/**"]
+    ignores: ["node_modules/**", "dist/**", "coverage/**", "test-results/**"]
   },
   {
     files: ["**/*.js"],
@@ -125,6 +125,9 @@ export default [
   },
   {
     files: ["tests/e2e/**/*.js"],
+    rules: {
+      complexity: ["error", { max: 5 }]
+    },
     languageOptions: {
       globals: {
         document: "readonly",
@@ -136,6 +139,13 @@ export default [
         setTimeout: "readonly",
         clearTimeout: "readonly"
       }
+    }
+  },
+  {
+    files: ["tests/e2e/helpers/**/*.js"],
+    rules: {
+      complexity: ["error", { max: 5 }],
+      "max-nested-callbacks": ["error", 1]
     }
   }
 ];

@@ -34,8 +34,17 @@ function makeSummary(blockedBy, blocking) {
   };
 }
 
-function makeGqlIssue(id, number, title) {
+function makeGqlSummary(blockedBy, blocking) {
   return {
+    blockedBy,
+    totalBlockedBy: blockedBy,
+    blocking,
+    totalBlocking: blocking
+  };
+}
+
+function makeGqlIssue(id, number, title, summary) {
+  const issue = {
     id,
     number,
     title,
@@ -46,6 +55,8 @@ function makeGqlIssue(id, number, title) {
       owner: { login: REPO_OWNER }
     }
   };
+  if (summary) issue.issueDependenciesSummary = summary;
+  return issue;
 }
 
 function makeConnection(nodes) {
@@ -66,6 +77,10 @@ const ISSUE_23 = makeRestIssue(23, "Isolated Cleanup", makeSummary(0, 0));
 const GQL_5 = makeGqlIssue("I_e2e_5", 5, "Blocker Foundation");
 const GQL_10 = makeGqlIssue("I_e2e_10", 10, "Root Feature");
 const GQL_12 = makeGqlIssue("I_e2e_12", 12, "Follow-up Rollout");
+const GQL_20 = makeGqlIssue("I_e2e_20", 20, "API Schema", makeGqlSummary(0, 1));
+const GQL_21 = makeGqlIssue("I_e2e_21", 21, "UI Integration", makeGqlSummary(1, 0));
+const GQL_22 = makeGqlIssue("I_e2e_22", 22, "Isolated Docs", makeGqlSummary(0, 0));
+const GQL_23 = makeGqlIssue("I_e2e_23", 23, "Isolated Cleanup", makeGqlSummary(0, 0));
 
 const REPO_PREFIX = `/repos/${REPO_OWNER}/${REPO_NAME}`;
 const REST_GET_FIXTURES = new Map([
@@ -82,7 +97,9 @@ const REST_GET_FIXTURES = new Map([
 
 const GQL_BATCH_BY_ID = new Map([
   ["I_e2e_5", Object.assign({}, GQL_5, { blockedBy: makeConnection([]), blocking: makeConnection([GQL_10]) })],
-  ["I_e2e_12", Object.assign({}, GQL_12, { blockedBy: makeConnection([GQL_10]), blocking: makeConnection([]) })]
+  ["I_e2e_12", Object.assign({}, GQL_12, { blockedBy: makeConnection([GQL_10]), blocking: makeConnection([]) })],
+  ["I_e2e_20", Object.assign({}, GQL_20, { blockedBy: makeConnection([]), blocking: makeConnection([GQL_21]) })],
+  ["I_e2e_21", Object.assign({}, GQL_21, { blockedBy: makeConnection([GQL_20]), blocking: makeConnection([]) })]
 ]);
 
 function isAllowedInternalUrl(urlString) {
@@ -119,11 +136,46 @@ function jsonResponse(route, status, payload, extraHeaders) {
   });
 }
 
-function rateLimitHeaders(remaining, resetHeader) {
+function rateLimitHeaders(remaining, resetHeader, limit) {
   return {
     "X-RateLimit-Remaining": String(remaining),
-    "X-RateLimit-Limit": "5000",
+    "X-RateLimit-Limit": String(limit || 5000),
     "X-RateLimit-Reset": resetHeader
+  };
+}
+
+function makeHttpErrorResponse(status, message, extraHeaders) {
+  return {
+    status,
+    body: { message: message || "Error" },
+    headers: extraHeaders || {}
+  };
+}
+
+function makeRateLimitExhaustedResponse(limit) {
+  const { resetHeader } = futureResetWindow();
+  return {
+    status: 403,
+    body: { message: "API rate limit exceeded" },
+    headers: rateLimitHeaders(0, resetHeader, limit)
+  };
+}
+
+function resolveGraphqlErrorHeaders(options) {
+  const opts = options || {};
+  if (opts.headers) return opts.headers;
+  if (opts.remaining !== undefined) {
+    return rateLimitHeaders(opts.remaining, futureResetWindow().resetHeader, opts.limit);
+  }
+  return {};
+}
+
+function makeGraphqlErrorResponse(message, options) {
+  const type = (options && options.type) || "SERVICE_UNAVAILABLE";
+  return {
+    status: 200,
+    body: { errors: [{ message, type }] },
+    headers: resolveGraphqlErrorHeaders(options)
   };
 }
 
@@ -156,6 +208,19 @@ const GQL_HANDLERS = new Map([
       }
     }
   })],
+  ["RepoIssuesPage", (_variables, resetAt) => ({
+    remaining: 4991,
+    data: {
+      rateLimit: { cost: 1, remaining: 4991, limit: 5000, resetAt },
+      repository: {
+        issues: {
+          totalCount: 4,
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [GQL_20, GQL_21, GQL_22, GQL_23]
+        }
+      }
+    }
+  })],
   ["BatchIssueDependencies", (variables, resetAt) => ({
     remaining: 4990,
     data: {
@@ -182,13 +247,35 @@ function buildGraphqlResponse(operationName, variables) {
   };
 }
 
-function recordApiRequest(state, request, operationName) {
+function resolveOverride(byKey, key, fallback) {
+  return byKey.has(key) ? byKey.get(key) : fallback;
+}
+
+function materializeOverride(spec, context) {
+  return typeof spec === "function" ? spec(context) : spec;
+}
+
+function fulfillOverride(route, response) {
+  return jsonResponse(route, response.status || 200, response.body || {}, response.headers);
+}
+
+function isOpenIssuesList(parsed) {
+  return parsed.pathname === `${REPO_PREFIX}/issues` && parsed.searchParams.get("state") === "open";
+}
+
+function resolveDefaultRestPayload(parsed) {
+  if (isOpenIssuesList(parsed)) return [ISSUE_20, ISSUE_21, ISSUE_22, ISSUE_23];
+  return REST_GET_FIXTURES.has(parsed.pathname) ? REST_GET_FIXTURES.get(parsed.pathname) : undefined;
+}
+
+function recordApiRequest(state, request, operationName, status) {
   const headers = request.headers();
   state.apiRequests.push({
     method: request.method(),
     url: request.url(),
     authorization: headers.authorization || "",
-    operationName: operationName || ""
+    operationName: operationName || "",
+    status: status || 200
   });
 }
 
@@ -213,28 +300,35 @@ function handleGithubPage(state, route, parsed) {
   });
 }
 
-function handleRestRequest(state, route, parsed) {
+function handleRestRequest(state, config, route, parsed) {
   const request = route.request();
   if (request.method() !== "GET") return handleUnexpected(state, route);
-  if (parsed.pathname === `${REPO_PREFIX}/issues` && parsed.searchParams.get("state") === "open") {
-    recordApiRequest(state, request, "");
-    return jsonResponse(route, 200, [ISSUE_20, ISSUE_21, ISSUE_22, ISSUE_23]);
+  const spec = resolveOverride(config.restByPath, parsed.pathname, config.restDefault);
+  const override = materializeOverride(spec, { request, parsed });
+  if (override) {
+    recordApiRequest(state, request, "", override.status || 200);
+    return fulfillOverride(route, override);
   }
-  if (!REST_GET_FIXTURES.has(parsed.pathname)) {
-    return handleUnexpected(state, route);
-  }
-  recordApiRequest(state, request, "");
-  return jsonResponse(route, 200, REST_GET_FIXTURES.get(parsed.pathname));
+  const payload = resolveDefaultRestPayload(parsed);
+  if (payload === undefined) return handleUnexpected(state, route);
+  recordApiRequest(state, request, "", 200);
+  return jsonResponse(route, 200, payload);
 }
 
-function handleGraphqlRequest(state, route) {
+function handleGraphqlRequest(state, config, route) {
   const request = route.request();
   if (request.method() !== "POST") return handleUnexpected(state, route);
   const body = parseRequestJson(request);
   const operationName = detectOperationName(body.query);
+  const spec = resolveOverride(config.graphqlByOperation, operationName, config.graphqlDefault);
+  const override = materializeOverride(spec, { request, operationName, variables: body.variables });
+  if (override) {
+    recordApiRequest(state, request, operationName, override.status || 200);
+    return fulfillOverride(route, override);
+  }
   const result = buildGraphqlResponse(operationName, body.variables);
   if (!result) return handleUnexpected(state, route);
-  recordApiRequest(state, request, operationName);
+  recordApiRequest(state, request, operationName, 200);
   return jsonResponse(route, 200, result.payload, result.headers);
 }
 
@@ -244,16 +338,46 @@ function createMockGithubRoutes() {
     pageRequests: [],
     unexpectedRequests: []
   };
+  const config = {
+    graphqlDefault: null,
+    graphqlByOperation: new Map(),
+    restDefault: null,
+    restByPath: new Map()
+  };
+
+  function clearOverrides() {
+    config.graphqlDefault = null;
+    config.restDefault = null;
+    config.graphqlByOperation.clear();
+    config.restByPath.clear();
+  }
+
+  function setGraphqlError(spec, operationName) {
+    if (operationName) {
+      config.graphqlByOperation.set(operationName, spec);
+      return;
+    }
+    config.graphqlDefault = spec;
+  }
+
+  function setRestError(spec, pathname) {
+    if (pathname) {
+      config.restByPath.set(pathname, spec);
+      return;
+    }
+    config.restDefault = spec;
+  }
 
   function reset() {
     state.apiRequests.length = 0;
     state.pageRequests.length = 0;
     state.unexpectedRequests.length = 0;
+    clearOverrides();
   }
 
   function handleApiRoute(route, parsed) {
-    if (parsed.pathname === "/graphql") return handleGraphqlRequest(state, route);
-    return handleRestRequest(state, route, parsed);
+    if (parsed.pathname === "/graphql") return handleGraphqlRequest(state, config, route);
+    return handleRestRequest(state, config, route, parsed);
   }
 
   function handleRoute(route) {
@@ -265,7 +389,7 @@ function createMockGithubRoutes() {
     return handleUnexpected(state, route);
   }
 
-  return { state, handleRoute, reset };
+  return { state, handleRoute, reset, clearOverrides, setGraphqlError, setRestError };
 }
 
 module.exports = {
@@ -273,5 +397,8 @@ module.exports = {
   REPO_NAME,
   GITHUB_ORIGIN,
   API_ORIGIN,
+  makeHttpErrorResponse,
+  makeRateLimitExhaustedResponse,
+  makeGraphqlErrorResponse,
   createMockGithubRoutes
 };
