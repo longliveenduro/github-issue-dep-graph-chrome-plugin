@@ -4,7 +4,8 @@ const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { formatIsoDate, updateChangelogContent } = require("./changelog-manager");
-const { resolveTargetVersion } = require("./release-version");
+const { parseReleaseTag } = require("./manifest-validator");
+const { compareVersions, resolveTargetVersion } = require("./release-version");
 
 const DEFAULT_BRANCH = "main";
 const MAX_DIRTY_PREVIEW = 5;
@@ -78,11 +79,27 @@ function readDirtyLines(rootDir) {
   return splitNonEmptyLines(result.stdout);
 }
 
+function isHigherVersion(candidate, currentBest) {
+  return !currentBest || compareVersions(candidate, currentBest) > 0;
+}
+
+function pickHighestReleaseTag(tags) {
+  let bestTag = null;
+  let bestVersion = null;
+  for (const rawTag of tags) {
+    const version = parseReleaseTag(rawTag);
+    if (version && isHigherVersion(version, bestVersion)) {
+      bestTag = rawTag;
+      bestVersion = version;
+    }
+  }
+  return bestTag;
+}
+
 function readLastReleaseTag(rootDir) {
-  const result = runGit(rootDir, ["describe", "--tags", "--abbrev=0", "--match", "v*"]);
+  const result = runGit(rootDir, ["tag", "--merged", "HEAD"]);
   if (result.status !== 0) return null;
-  const tag = String(result.stdout || "").trim();
-  return tag.length > 0 ? tag : null;
+  return pickHighestReleaseTag(splitNonEmptyLines(result.stdout));
 }
 
 function readBranchName(rootDir) {
@@ -114,6 +131,9 @@ function createDefaultGitClient(rootDir) {
     },
     getCurrentBranch() {
       return readBranchName(rootDir);
+    },
+    getLastReleaseTag() {
+      return readLastReleaseTag(rootDir);
     },
     getCommitsSinceLastTag() {
       return readCommitsSinceTag(rootDir);
@@ -162,6 +182,25 @@ function formatDirtyFilesError(dirtyFiles) {
   return `Working tree is dirty. Commit or stash changes first, or pass --allow-dirty:\n  ${preview}${suffix}`;
 }
 
+function findExistingReleaseTag(gitClient, tag) {
+  const candidates = [tag, `v${tag}`];
+  return candidates.find((candidate) => gitClient.tagExists(candidate)) || null;
+}
+
+function readOptionalLastTag(gitClient) {
+  if (typeof gitClient.getLastReleaseTag !== "function") return null;
+  return gitClient.getLastReleaseTag();
+}
+
+function resolveBaseVersion(manifestVersion, gitClient) {
+  const lastTag = readOptionalLastTag(gitClient);
+  const tagVersion = parseReleaseTag(lastTag);
+  if (tagVersion && compareVersions(tagVersion, manifestVersion) > 0) {
+    return tagVersion;
+  }
+  return manifestVersion;
+}
+
 function assertGitPreflight(gitClient, tag, allowDirty) {
   if (!gitClient.isGitRepo()) {
     throw new Error("Target directory is not inside a git repository");
@@ -170,8 +209,9 @@ function assertGitPreflight(gitClient, tag, allowDirty) {
     const dirtyFiles = gitClient.getDirtyFiles();
     if (dirtyFiles.length > 0) throw new Error(formatDirtyFilesError(dirtyFiles));
   }
-  if (gitClient.tagExists(tag)) {
-    throw new Error(`Release tag "${tag}" already exists locally`);
+  const existingTag = findExistingReleaseTag(gitClient, tag);
+  if (existingTag) {
+    throw new Error(`Release tag "${existingTag}" already exists locally`);
   }
 }
 
@@ -386,7 +426,8 @@ function resolveReleaseOptions(options) {
 function prepareRelease(options) {
   const opts = resolveReleaseOptions(options);
   const context = readVersionContext(opts.rootDir);
-  const resolved = resolveTargetVersion(context.currentVersion, opts.target);
+  const baseVersion = resolveBaseVersion(context.currentVersion, opts.gitClient);
+  const resolved = resolveTargetVersion(baseVersion, opts.target);
   const releaseDate = formatIsoDate(opts.date);
   assertGitPreflight(opts.gitClient, resolved.tag, opts.allowDirty);
   const branchName = resolveBranchName(opts.gitClient);

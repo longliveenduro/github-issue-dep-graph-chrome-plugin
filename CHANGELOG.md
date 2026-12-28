@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Derive the packaged extension version from the Git release tag (bare `X.Y.Z` default, optional `vX.Y.Z`) via `npm run package -- --tag <tag>` / `--version <version>` and `.github/workflows/release.yml` (triggers on `[0-9]*` and `v[0-9]*`, validates `dist/unpacked/manifest.json` and the ZIP's `manifest.json`), reset repo dev version to `0.0.1` across `manifest.json`/`package.json`/`package-lock.json`, switch `npm run release:prepare` to bare tags using the highest reachable release tag as bump base (checking both `X.Y.Z` and `vX.Y.Z` for local collisions), display the manifest version badge in the popup header (`#extension-version`), and tighten ESLint rules for `popup.js` (`5/1/1`) and `scripts/**/*.js` (`5/2/1`) (#39).
+
 ### Added
 
 - Zero-dependency filtered LCOV coverage gate (`scripts/check-coverage.js` and `scripts/lib/coverage-checker.js`) wired into `npm run test:coverage` and `.github/workflows/ci.yml`: excludes `tests/**`, reports runtime modules and `scripts/**/*.js` separately in console and `$GITHUB_STEP_SUMMARY`, enforces strict per-group and per-file Line/Branch/Funcs thresholds, uploads filtered `coverage/lcov.info` as a CI artifact, and tightens ESLint `complexity` to `max: 5` for `scripts/**/*.js` (#34).

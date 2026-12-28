@@ -1,3 +1,4 @@
+const versionBadge = document.getElementById("extension-version");
 const tokenForm = document.getElementById("token-form");
 const tokenInput = document.getElementById("token");
 const removeButton = document.getElementById("remove");
@@ -311,6 +312,33 @@ async function handleLoadModeChange() {
     : "Lademodus gespeichert: Auto (GraphQL mit Token).";
   setStatus(message, "success");
 }
+
+function readManifestObject() {
+  const runtime = chrome.runtime;
+  if (!runtime || typeof runtime.getManifest !== "function") return null;
+  return runtime.getManifest();
+}
+
+function readExtensionVersion() {
+  const manifest = readManifestObject();
+  if (!manifest || typeof manifest.version !== "string") return "";
+  return manifest.version.trim();
+}
+
+function renderExtensionVersion() {
+  const version = readExtensionVersion();
+  if (!version) {
+    versionBadge.textContent = "";
+    versionBadge.removeAttribute("title");
+    versionBadge.removeAttribute("aria-label");
+    return;
+  }
+  versionBadge.textContent = `v${version}`;
+  versionBadge.title = `Version ${version}`;
+  versionBadge.setAttribute("aria-label", `Version ${version}`);
+}
+
+renderExtensionVersion();
 
 invokeStorage(
   "get",

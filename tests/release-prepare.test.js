@@ -175,14 +175,14 @@ test("resolves patch, minor, major bumps and explicit Chrome MV3 versions", () =
   assert.deepEqual(resolveTargetVersion("1.5.1", "patch"), {
     currentVersion: "1.5.1",
     nextVersion: "1.5.2",
-    tag: "v1.5.2"
+    tag: "1.5.2"
   });
   assert.deepEqual(resolveTargetVersion("1.5.1", "1.5.1.1"), {
     currentVersion: "1.5.1",
     nextVersion: "1.5.1.1",
-    tag: "v1.5.1.1"
+    tag: "1.5.1.1"
   });
-  assert.equal(resolveTargetVersion("1.5.1", "2.0").tag, "v2.0");
+  assert.equal(resolveTargetVersion("1.5.1", "2.0").tag, "2.0");
 });
 
 test("rejects invalid Chrome MV3 versions, overflows, prefixes, equal versions, and downgrades", () => {
@@ -328,10 +328,19 @@ test("rejects version mismatch, dirty working tree, and existing local tags befo
     () => prepareRelease({
       rootDir,
       target: "patch",
+      gitClient: createFakeGitClient({ tagExists: (tag) => tag === "1.2.4" }),
+      commandRunner: createFakeRunner([])
+    }),
+    /Release tag "1\.2\.4" already exists locally/
+  );
+  assert.throws(
+    () => prepareRelease({
+      rootDir,
+      target: "patch",
       gitClient: createFakeGitClient({ tagExists: (tag) => tag === "v1.2.4" }),
       commandRunner: createFakeRunner([])
     }),
-    /already exists locally/
+    /Release tag "v1\.2\.4" already exists locally/
   );
   assert.equal(readText(rootDir, "manifest.json"), originalManifest);
 });
@@ -351,14 +360,14 @@ test("supports dry-run without touching files or running verification commands",
 
   assert.equal(result.dryRun, true);
   assert.equal(result.nextVersion, "1.3.0");
-  assert.equal(result.tag, "v1.3.0");
+  assert.equal(result.tag, "1.3.0");
   assert.equal(result.changelogSource, "commits");
   assert.deepEqual(result.verifiedSteps, []);
   assert.deepEqual(calls, []);
   assert.equal(JSON.parse(readText(rootDir, "manifest.json")).version, "1.2.3");
   assert.equal(fs.existsSync(path.join(rootDir, "CHANGELOG.md")), false);
   assert.equal(result.nextSteps.includes("git push origin release/prep"), true);
-  assert.equal(result.nextSteps.includes("git push origin v1.3.0"), true);
+  assert.equal(result.nextSteps.includes("git push origin 1.3.0"), true);
   assert.match(formatSummary(result), /\[DRY RUN\]/);
 });
 
@@ -376,7 +385,7 @@ test("updates manifest, package, package-lock, and CHANGELOG consistently (and h
 
   assert.equal(result.dryRun, false);
   assert.deepEqual(result.modifiedFiles, ["manifest.json", "package.json", "package-lock.json", "CHANGELOG.md"]);
-  assert.deepEqual(calls, ["validate:v1.2.4", "check", "package"]);
+  assert.deepEqual(calls, ["validate:1.2.4", "check", "package"]);
   assert.equal(JSON.parse(readText(withLock, "manifest.json")).version, "1.2.4");
   assert.equal(JSON.parse(readText(withLock, "package.json")).version, "1.2.4");
   const lock = JSON.parse(readText(withLock, "package-lock.json"));
@@ -453,9 +462,9 @@ test("CLI runs dry-run and real preparation against a temp git repository withou
 
   const real = runCli(["patch", "--date", "2026-12-26", "--root", rootDir]);
   assert.equal(real.status, 0, real.stderr);
-  assert.match(real.stdout, /git commit -m "chore\(release\): prepare v1\.2\.4"/);
-  assert.match(real.stdout, /git tag v1\.2\.4/);
-  assert.match(real.stdout, /git push origin v1\.2\.4/);
+  assert.match(real.stdout, /git commit -m "chore\(release\): prepare 1\.2\.4"/);
+  assert.match(real.stdout, /git tag 1\.2\.4/);
+  assert.match(real.stdout, /git push origin 1\.2\.4/);
   assert.equal(JSON.parse(readText(rootDir, "manifest.json")).version, "1.2.4");
   assert.equal(JSON.parse(readText(rootDir, "package.json")).version, "1.2.4");
   assert.equal(JSON.parse(readText(rootDir, "package-lock.json")).packages[""].version, "1.2.4");
@@ -523,6 +532,7 @@ test("default git client handles non-git directories, tags, and detached HEAD", 
   assert.equal(nonGit.isGitRepo(), false);
   assert.throws(() => nonGit.getDirtyFiles(), /Unable to inspect git working tree status/);
   assert.equal(nonGit.getCurrentBranch(), "main");
+  assert.equal(nonGit.getLastReleaseTag(), null);
   assert.deepEqual(nonGit.getCommitsSinceLastTag(), []);
   assert.throws(
     () => prepareRelease({ rootDir: nonGitDir, target: "patch", gitClient: nonGit, commandRunner: createFakeRunner([]) }),
@@ -531,16 +541,72 @@ test("default git client handles non-git directories, tags, and detached HEAD", 
 
   const gitDir = makeTempDir(t);
   initGitFixture(gitDir);
-  runGitIn(gitDir, ["tag", "v1.2.3"]);
+  runGitIn(gitDir, ["tag", "v0.1.0"]);
+  runGitIn(gitDir, ["tag", "notes"]);
+  writeFile(gitDir, "NOTES.md", "# Intermediate\n");
+  commitAll(gitDir, "docs: intermediate");
+  runGitIn(gitDir, ["tag", "0.2.0"]);
   writeFile(gitDir, "README.md", "# Release notes\n");
   commitAll(gitDir, "feat: after tag");
   runGitIn(gitDir, ["checkout", "--detach", "HEAD"]);
 
   const git = createDefaultGitClient(gitDir);
   assert.equal(git.isGitRepo(), true);
-  assert.equal(git.tagExists("v1.2.3"), true);
+  assert.equal(git.tagExists("0.2.0"), true);
+  assert.equal(git.tagExists("v0.1.0"), true);
+  assert.equal(git.getLastReleaseTag(), "0.2.0");
   assert.equal(git.getCurrentBranch(), "main");
   assert.deepEqual(git.getCommitsSinceLastTag(), ["feat: after tag"]);
+});
+
+test("uses highest reachable release tag as base when manifest holds dev version 0.0.1", (t) => {
+  const devDir = makeTempDir(t);
+  buildExtensionFixture(devDir, { version: "0.0.1" });
+  const taggedGit = createFakeGitClient({ getLastReleaseTag: () => "0.2.0" });
+
+  const minorResult = prepareRelease({
+    rootDir: devDir,
+    target: "minor",
+    dryRun: true,
+    date: "2026-12-28",
+    gitClient: taggedGit,
+    commandRunner: createFakeRunner([])
+  });
+  assert.equal(minorResult.currentVersion, "0.2.0");
+  assert.equal(minorResult.nextVersion, "0.3.0");
+  assert.equal(minorResult.tag, "0.3.0");
+  assert.throws(
+    () => prepareRelease({
+      rootDir: devDir,
+      target: "0.2.0",
+      dryRun: true,
+      gitClient: taggedGit,
+      commandRunner: createFakeRunner([])
+    }),
+    /matches current version "0\.2\.0"/
+  );
+
+  const invalidTagResult = prepareRelease({
+    rootDir: devDir,
+    target: "patch",
+    dryRun: true,
+    date: "2026-12-28",
+    gitClient: createFakeGitClient({ getLastReleaseTag: () => "notes" }),
+    commandRunner: createFakeRunner([])
+  });
+  assert.equal(invalidTagResult.nextVersion, "0.0.2");
+
+  const aheadDir = makeTempDir(t);
+  buildExtensionFixture(aheadDir, { version: "1.2.3" });
+  const aheadResult = prepareRelease({
+    rootDir: aheadDir,
+    target: "patch",
+    dryRun: true,
+    date: "2026-12-28",
+    gitClient: taggedGit,
+    commandRunner: createFakeRunner([])
+  });
+  assert.equal(aheadResult.nextVersion, "1.2.4");
 });
 
 test("handles >5 dirty file preview, --allow-dirty CLI flag, v1 lockfiles, and empty branch fallback", (t) => {

@@ -6,7 +6,7 @@ const path = require("path");
 const RASTER_ICON_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico"]);
 const VERSION_SEGMENT_RE = /^(0|[1-9]\d*)$/;
 const ICON_SIZE_KEY_RE = /^[1-9]\d*$/;
-const RELEASE_TAG_RE = /^v\d+(?:\.\d+){0,3}$/;
+const RELEASE_TAG_RE = /^v?(\d+(?:\.\d+){0,3})$/;
 const EXTERNAL_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const IMPORT_SCRIPTS_RE = /\bimportScripts\s*\(([^)]*)\)/g;
 const STRING_LITERAL_RE = /["']([^"']+)["']/g;
@@ -57,8 +57,10 @@ function validateChromeVersion(version) {
 }
 
 function parseReleaseTag(tag) {
-  if (typeof tag !== "string" || !RELEASE_TAG_RE.test(tag)) return null;
-  const version = tag.slice(1);
+  if (typeof tag !== "string") return null;
+  const match = RELEASE_TAG_RE.exec(tag);
+  if (!match) return null;
+  const version = match[1];
   return validateChromeVersion(version).ok ? version : null;
 }
 
@@ -290,7 +292,7 @@ function validateExpectedTag(version, expectedTag, errors) {
   if (expectedTag === undefined || expectedTag === null) return;
   const tagVersion = parseReleaseTag(expectedTag);
   if (!tagVersion) {
-    errors.push(`release tag "${String(expectedTag)}" must match v<major>[.<minor>[.<patch>[.<build>]]]`);
+    errors.push(`release tag "${String(expectedTag)}" must match [v]<major>[.<minor>[.<patch>[.<build>]]]`);
     return;
   }
   validateTagMatchesVersion(version, expectedTag, tagVersion, errors);

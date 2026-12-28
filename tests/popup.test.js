@@ -592,3 +592,28 @@ test("covers error message fallbacks, double-settled storage calls, invalid date
   badRespEnv.emitStorageChange({ loadMode: { newValue: "rest" } }, "local");
   assert.equal(badRespEnv.loadModeSelect.value, "rest");
 });
+
+test("renders extension version badge from chrome.runtime.getManifest and handles missing or invalid values", (t) => {
+  const defaultEnv = createManagedPopup(t);
+  assert.equal(defaultEnv.versionBadge.textContent, "v0.0.1");
+  assert.equal(defaultEnv.versionBadge.title, "Version 0.0.1");
+  assert.equal(defaultEnv.versionBadge.getAttribute("aria-label"), "Version 0.0.1");
+
+  const trimmedEnv = createManagedPopup(t, { manifest: { version: " 0.2.0 " } });
+  assert.equal(trimmedEnv.versionBadge.textContent, "v0.2.0");
+  assert.equal(trimmedEnv.versionBadge.title, "Version 0.2.0");
+
+  const emptyCases = [
+    { omitGetManifest: true },
+    { manifest: null },
+    { manifest: {} },
+    { manifest: { version: "   " } },
+    { manifest: { version: 123 } }
+  ];
+  for (const options of emptyCases) {
+    const env = createManagedPopup(t, options);
+    assert.equal(env.versionBadge.textContent, "");
+    assert.equal(env.versionBadge.getAttribute("title"), null);
+    assert.equal(env.versionBadge.getAttribute("aria-label"), null);
+  }
+});

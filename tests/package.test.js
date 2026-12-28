@@ -135,10 +135,16 @@ test("validates Chrome MV3 version formats and release tags", () => {
   for (const invalid of ["", "0.0.0", "1.0.beta", "1.01", "1.65536", "1.2.3.4.5", 1.5]) {
     assert.equal(validateChromeVersion(invalid).ok, false, String(invalid));
   }
+  assert.equal(parseReleaseTag("0.2.0"), "0.2.0");
+  assert.equal(parseReleaseTag("1.5.1"), "1.5.1");
+  assert.equal(parseReleaseTag("v0.2.0"), "0.2.0");
   assert.equal(parseReleaseTag("v1.5.1"), "1.5.1");
-  assert.equal(parseReleaseTag("1.5.1"), null);
+  assert.equal(parseReleaseTag("0.0.0"), null);
+  assert.equal(parseReleaseTag("v0.0.0"), null);
   assert.equal(parseReleaseTag("v1.01"), null);
+  assert.equal(parseReleaseTag("V0.2.0"), null);
   assert.equal(parseReleaseTag("v1.2.beta"), null);
+  assert.equal(parseReleaseTag(null), null);
 });
 
 test("rejects invalid manifest_version, empty metadata, and version/tag mismatches", () => {
@@ -166,6 +172,12 @@ test("rejects invalid manifest_version, empty metadata, and version/tag mismatch
     { expectedVersion: "1.5.1", expectedTag: "v1.5.1" }
   );
   assert.equal(okTag.ok, true);
+
+  const okBareTag = validateManifestObject(
+    { manifest_version: 3, name: "X", version: "1.5.1", description: "Y" },
+    { expectedVersion: "1.5.1", expectedTag: "1.5.1" }
+  );
+  assert.equal(okBareTag.ok, true);
 });
 
 test("rejects missing files, SVG icons, traversal paths, external popup scripts, and allowlist gaps", (t) => {
@@ -265,9 +277,16 @@ test("manifest validation and packaging CLIs return expected exit codes and arti
   const okTag = runNodeScript("scripts/validate-manifest.js", ["--tag", `v${REPO_VERSION}`]);
   assert.equal(okTag.status, 0, okTag.stderr);
 
+  const okBareTag = runNodeScript("scripts/validate-manifest.js", ["--tag", REPO_VERSION]);
+  assert.equal(okBareTag.status, 0, okBareTag.stderr);
+
   const badTag = runNodeScript("scripts/validate-manifest.js", ["--tag", "v9.9.9"]);
   assert.equal(badTag.status, 1);
   assert.match(badTag.stderr, /does not match/);
+
+  const badBareTag = runNodeScript("scripts/validate-manifest.js", ["--tag", "9.9.9"]);
+  assert.equal(badBareTag.status, 1);
+  assert.match(badBareTag.stderr, /does not match/);
 
   const pkgRun = runNodeScript("scripts/package-extension.js", ["--out-dir", outDir, "--no-unpacked"]);
   assert.equal(pkgRun.status, 0, pkgRun.stderr);
@@ -511,4 +530,75 @@ test("packaging and manifest validator CLIs handle unpacked output, --root, and 
   const valUnknown = runNodeScript("scripts/validate-manifest.js", ["--unknown"]);
   assert.equal(valUnknown.status, 1);
   assert.match(valUnknown.stderr, /Unknown argument: --unknown/);
+});
+
+test("packageExtension injects version from bare tag, v-prefixed tag, or explicit version without modifying repo manifest", (t) => {
+  const fixtureDir = makeTempDir(t);
+  buildMinimalFixture(fixtureDir, { version: "0.0.1" }, "0.0.1");
+  const originalManifest = fs.readFileSync(path.join(fixtureDir, "manifest.json"), "utf8");
+  const cases = [
+    { option: { tag: "0.2.0" }, expectedVersion: "0.2.0", expectedTag: "0.2.0" },
+    { option: { tag: "v0.3.0" }, expectedVersion: "0.3.0", expectedTag: "v0.3.0" },
+    { option: { version: "0.4.1" }, expectedVersion: "0.4.1", expectedTag: "0.4.1" }
+  ];
+
+  for (const item of cases) {
+    const outDir = makeTempDir(t);
+    const result = packageExtension(Object.assign({ rootDir: fixtureDir, outDir }, item.option));
+    assert.equal(result.version, item.expectedVersion);
+    assert.equal(result.zipFileName, `test-ext-v${item.expectedVersion}.zip`);
+
+    const unpackedManifest = JSON.parse(fs.readFileSync(path.join(result.unpackedDir, "manifest.json"), "utf8"));
+    assert.equal(unpackedManifest.version, item.expectedVersion);
+
+    const zipManifestEntry = verifyZipBuffer(fs.readFileSync(result.zipPath)).find((entry) => entry.name === "manifest.json");
+    assert.equal(JSON.parse(zipManifestEntry.data.toString("utf8")).version, item.expectedVersion);
+
+    const unpackedValidation = validateManifestFile(result.unpackedDir, {
+      expectedTag: item.expectedTag,
+      allowedFiles: result.files
+    });
+    assert.equal(unpackedValidation.ok, true, unpackedValidation.errors.join("; "));
+  }
+  assert.equal(fs.readFileSync(path.join(fixtureDir, "manifest.json"), "utf8"), originalManifest);
+});
+
+test("packageExtension and CLI handle tag/version override errors and flags", (t) => {
+  const fixtureDir = makeTempDir(t);
+  const outDir = makeTempDir(t);
+  buildMinimalFixture(fixtureDir, { version: "0.0.1" }, "0.0.1");
+
+  assert.throws(
+    () => packageExtension({ rootDir: fixtureDir, outDir, tag: "0.2.0", version: "0.2.0" }),
+    /Cannot specify both tag and version overrides/
+  );
+  assert.throws(
+    () => packageExtension({ rootDir: fixtureDir, outDir, tag: "invalid" }),
+    /Invalid release tag/
+  );
+  assert.throws(
+    () => packageExtension({ rootDir: fixtureDir, outDir, version: "v0.2.0" }),
+    /Invalid package version/
+  );
+
+  const cliTag = runNodeScript("scripts/package-extension.js", ["--root", fixtureDir, "--out-dir", outDir, "--tag", "0.5.0"]);
+  assert.equal(cliTag.status, 0, cliTag.stderr);
+  assert.match(cliTag.stdout, /Packaged v0\.5\.0/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(outDir, "unpacked", "manifest.json"), "utf8")).version, "0.5.0");
+
+  const cliVersion = runNodeScript("scripts/package-extension.js", ["--root", fixtureDir, "--out-dir", outDir, "--version", "0.6.0", "--no-unpacked"]);
+  assert.equal(cliVersion.status, 0, cliVersion.stderr);
+  assert.match(cliVersion.stdout, /Packaged v0\.6\.0/);
+
+  const cliMissingTag = runNodeScript("scripts/package-extension.js", ["--tag"]);
+  assert.equal(cliMissingTag.status, 1);
+  assert.match(cliMissingTag.stderr, /Missing value for --tag/);
+
+  const cliMissingVersion = runNodeScript("scripts/package-extension.js", ["--version"]);
+  assert.equal(cliMissingVersion.status, 1);
+  assert.match(cliMissingVersion.stderr, /Missing value for --version/);
+
+  const cliConflict = runNodeScript("scripts/package-extension.js", ["--root", fixtureDir, "--out-dir", outDir, "--tag", "0.5.0", "--version", "0.6.0"]);
+  assert.equal(cliConflict.status, 1);
+  assert.match(cliConflict.stderr, /Cannot specify both tag and version overrides/);
 });

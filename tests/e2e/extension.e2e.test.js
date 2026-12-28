@@ -1,7 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { before, after, beforeEach, test } = require("node:test");
+const REPO_MANIFEST = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "manifest.json"), "utf8"));
 const { REPO_OWNER, REPO_NAME, GITHUB_ORIGIN, API_ORIGIN } = require("./helpers/mock-github-routes");
 const {
   HOST_SELECTOR,
@@ -163,6 +166,9 @@ test("issues list page renders graph, edges, and toggles isolated issues without
 
 test("popup trims and persists token in real chrome.storage.local across reloads", async () => {
   const { page, pageErrors } = await harness.openPopup();
+  assert.equal(await page.locator("#extension-version").textContent(), `v${REPO_MANIFEST.version}`);
+  assert.equal(await page.locator("#extension-version").getAttribute("title"), `Version ${REPO_MANIFEST.version}`);
+  assert.equal(await page.locator("#extension-version").getAttribute("aria-label"), `Version ${REPO_MANIFEST.version}`);
   assert.equal(await page.locator("#token").inputValue(), "");
   assert.equal(await page.locator("#check-rate-limit").isDisabled(), true);
   assert.equal(
