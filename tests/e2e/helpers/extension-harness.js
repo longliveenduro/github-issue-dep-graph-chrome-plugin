@@ -77,6 +77,16 @@ async function waitForInputValue(locator, expected, timeoutMs) {
   );
 }
 
+async function waitForPopupReady(page, timeoutMs) {
+  const rateLimitValue = page.locator("#rate-limit-value");
+  const isHydrated = async () => Boolean(((await rateLimitValue.textContent()) || "").trim());
+  await waitForCondition(
+    isHydrated,
+    timeoutMs,
+    () => "Timed out waiting for popup initial storage hydration (#rate-limit-value)."
+  );
+}
+
 async function waitForAttribute(locator, name, expected, timeoutMs) {
   let lastValue = null;
   const readMatch = async () => {
@@ -347,8 +357,10 @@ async function launchExtensionHarness(options = {}) {
       return entry;
     }
 
-    function openPopup() {
-      return openPage(`chrome-extension://${extensionId}/popup.html`);
+    async function openPopup() {
+      const entry = await openPage(`chrome-extension://${extensionId}/popup.html`);
+      await waitForPopupReady(entry.page);
+      return entry;
     }
 
     function clearStorage() {
@@ -433,6 +445,7 @@ module.exports = {
   waitForCondition,
   waitForText,
   waitForInputValue,
+  waitForPopupReady,
   waitForAttribute,
   waitForBackgroundColor,
   waitForComputedStyle,

@@ -19,6 +19,7 @@ const { compactShadowDomHtml } = require("./helpers/e2e-artifacts");
 const {
   shadowLocator,
   waitForText,
+  waitForPopupReady,
   waitForAttribute,
   readCardBoxes,
   readEdgeDescriptors,
@@ -338,6 +339,7 @@ runE2eTest("popup switches to manual REST mode, persists across reload, and skip
   });
 
   await popup.page.reload({ waitUntil: "domcontentloaded" });
+  await waitForPopupReady(popup.page);
   assert.equal(await popup.page.locator("#load-mode").inputValue(), "rest");
   assert.equal(await popup.page.locator("#token").inputValue(), TEST_TOKEN);
 
