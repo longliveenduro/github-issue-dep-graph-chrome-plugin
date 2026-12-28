@@ -470,7 +470,7 @@ test("packager skips missing, symlink, dot, and test files and rejects forbidden
   writeFixtureFile(rootDir, "icons", "regular-file-not-dir");
   assert.equal(collectRuntimeFiles(rootDir).includes("icons/icon16.png"), false);
 
-  for (const forbidden of ["package.json", "lib/a.test.js", "tests/x.js", "lib/.env", "icons/icon.svg", "coverage/lcov.info"]) {
+  for (const forbidden of ["package.json", "lib/a.test.js", "tests/x.js", "lib/.env", "icons/icon.svg", "coverage/lcov.info", "test-results/e2e/failure.png"]) {
     assert.throws(() => assertNoForbiddenFiles([forbidden]), /Forbidden files/);
   }
 });

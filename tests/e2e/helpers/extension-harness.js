@@ -8,6 +8,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
 const { createMockGithubRoutes } = require("./mock-github-routes");
+const {
+  resolveArtifactDir,
+  formatConsoleEntry,
+  captureFailureArtifacts
+} = require("./e2e-artifacts");
 
 const HOST_SELECTOR = "#gh-issue-dependency-graph-host";
 const UNPACKED_DIR = path.resolve(__dirname, "..", "..", "..", "dist", "unpacked");
@@ -127,10 +132,42 @@ async function readEdgeDescriptors(page) {
   return { svgBox, edges };
 }
 
-async function launchExtensionHarness() {
+function attachPageListeners(entry, trackedPages) {
+  const { page, pageErrors, consoleMessages } = entry;
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (msg) => consoleMessages.push(formatConsoleEntry(msg)));
+  page.on("close", () => trackedPages.delete(entry));
+}
+
+function attachServiceWorkerLogger(serviceWorker, serviceWorkerLogs) {
+  if (typeof serviceWorker.on !== "function") return;
+  serviceWorker.on("console", (msg) => serviceWorkerLogs.push(formatConsoleEntry(msg)));
+}
+
+async function closeSinglePage(page) {
+  if (page.isClosed()) return;
+  try {
+    await page.close();
+  } catch (_) {
+    // Page teardown during failure recovery must not mask the original test error.
+  }
+}
+
+async function captureArtifactsSafely(options) {
+  try {
+    await captureFailureArtifacts(options);
+  } catch (captureError) {
+    console.error(`Failed to capture E2E diagnostics for "${options.testName}": ${captureError.message}`);
+  }
+}
+
+async function launchExtensionHarness(options = {}) {
   assertUnpackedExtensionExists();
+  const artifactDir = resolveArtifactDir(options.artifactDir);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-dep-graph-e2e-"));
   const mock = createMockGithubRoutes();
+  const trackedPages = new Set();
+  const serviceWorkerLogs = [];
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium",
     headless: true,
@@ -147,13 +184,15 @@ async function launchExtensionHarness() {
     await context.route("**/*", mock.handleRoute);
     const serviceWorker = await resolveServiceWorker(context);
     const extensionId = new URL(serviceWorker.url()).host;
+    attachServiceWorkerLogger(serviceWorker, serviceWorkerLogs);
 
     async function openPage(url) {
       const page = await context.newPage();
-      const pageErrors = [];
-      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const entry = { page, pageErrors: [], consoleMessages: [] };
+      trackedPages.add(entry);
+      attachPageListeners(entry, trackedPages);
       await page.goto(url, { waitUntil: "domcontentloaded" });
-      return { page, pageErrors };
+      return entry;
     }
 
     function openPopup() {
@@ -168,7 +207,41 @@ async function launchExtensionHarness() {
       return serviceWorker.evaluate((requestedKeys) => chrome.storage.local.get(requestedKeys), keys);
     }
 
+    async function closeOpenPages() {
+      const entries = Array.from(trackedPages);
+      trackedPages.clear();
+      for (const entry of entries) await closeSinglePage(entry.page);
+    }
+
+    async function resetState() {
+      await clearStorage();
+      mock.reset();
+      serviceWorkerLogs.length = 0;
+    }
+
+    async function runWithArtifacts(testName, fn, overrideArtifactDir) {
+      const targetDir = overrideArtifactDir ? resolveArtifactDir(overrideArtifactDir) : artifactDir;
+      try {
+        return await fn();
+      } catch (error) {
+        await captureArtifactsSafely({
+          artifactDir: targetDir,
+          testName,
+          error,
+          trackedPages,
+          mockState: mock.state,
+          serviceWorkerUrl: serviceWorker.url(),
+          serviceWorkerLogs,
+          readStorage
+        });
+        throw error;
+      } finally {
+        await closeOpenPages();
+      }
+    }
+
     async function close() {
+      await closeOpenPages();
       await context.close();
       fs.rmSync(userDataDir, { recursive: true, force: true });
     }
@@ -177,11 +250,15 @@ async function launchExtensionHarness() {
       context,
       serviceWorker,
       extensionId,
+      mock,
       mockState: mock.state,
       openPage,
       openPopup,
       clearStorage,
       readStorage,
+      resetState,
+      closeOpenPages,
+      runWithArtifacts,
       close
     };
   } catch (error) {
