@@ -10,6 +10,7 @@ const { chromium } = require("playwright");
 const { createMockGithubRoutes } = require("./mock-github-routes");
 const {
   resolveArtifactDir,
+  resolveTraceEnabled,
   formatConsoleEntry,
   captureFailureArtifacts
 } = require("./e2e-artifacts");
@@ -40,11 +41,12 @@ function shadowLocator(page, selector) {
 
 async function waitForCondition(checkFn, timeoutMs, describeFailure) {
   const deadline = Date.now() + (timeoutMs || 10000);
-  while (Date.now() < deadline) {
-    const result = await checkFn();
-    if (result) return result;
+  let result = await checkFn();
+  while (!result && Date.now() < deadline) {
     await delay(50);
+    result = await checkFn();
   }
+  if (result) return result;
   throw new Error(describeFailure());
 }
 
@@ -72,6 +74,16 @@ async function waitForInputValue(locator, expected, timeoutMs) {
     readMatch,
     timeoutMs,
     () => `Timed out waiting for input value "${expected}". Last value: "${lastValue}"`
+  );
+}
+
+async function waitForPopupReady(page, timeoutMs) {
+  const rateLimitValue = page.locator("#rate-limit-value");
+  const isHydrated = async () => Boolean(((await rateLimitValue.textContent()) || "").trim());
+  await waitForCondition(
+    isHydrated,
+    timeoutMs,
+    () => "Timed out waiting for popup initial storage hydration (#rate-limit-value)."
   );
 }
 
@@ -258,9 +270,62 @@ async function captureArtifactsSafely(options) {
   }
 }
 
+async function startTraceSafely(context, testName, enabled) {
+  if (!enabled) return false;
+  try {
+    await context.tracing.start({ screenshots: true, snapshots: true, sources: true, title: testName });
+    return true;
+  } catch (error) {
+    console.error(`Failed to start Playwright trace for "${testName}": ${error.message}`);
+    return false;
+  }
+}
+
+async function discardTraceSafely(context, testName) {
+  try {
+    await context.tracing.stop();
+  } catch (error) {
+    console.error(`Failed to discard Playwright trace for "${testName}": ${error.message}`);
+  }
+}
+
+async function discardTraceIfActive(context, testName, traceState) {
+  if (!traceState.active) return;
+  await discardTraceSafely(context, testName);
+}
+
+function createTraceSaver(context, traceState) {
+  if (!traceState.active) return null;
+  return async (tracePath) => {
+    traceState.active = false;
+    await context.tracing.stop({ path: tracePath });
+  };
+}
+
+function resolveRunArtifactDir(rawDir, fallbackDir) {
+  return rawDir ? resolveArtifactDir(rawDir) : fallbackDir;
+}
+
+function resolveRunTrace(rawTrace, fallbackTrace) {
+  return typeof rawTrace === "boolean" ? rawTrace : fallbackTrace;
+}
+
+function normalizeRunOptions(runOptions, defaultArtifactDir, defaultTrace) {
+  if (typeof runOptions === "string") {
+    return { artifactDir: resolveArtifactDir(runOptions), trace: defaultTrace, maxShadowDomChars: undefined };
+  }
+  const opts = runOptions && typeof runOptions === "object" ? runOptions : {};
+  return {
+    artifactDir: resolveRunArtifactDir(opts.artifactDir, defaultArtifactDir),
+    trace: resolveRunTrace(opts.trace, defaultTrace),
+    maxShadowDomChars: opts.maxShadowDomChars
+  };
+}
+
 async function launchExtensionHarness(options = {}) {
   assertUnpackedExtensionExists();
   const artifactDir = resolveArtifactDir(options.artifactDir);
+  const defaultTrace = resolveTraceEnabled(options.trace);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-dep-graph-e2e-"));
   const mock = createMockGithubRoutes();
   const trackedPages = new Set();
@@ -292,8 +357,10 @@ async function launchExtensionHarness(options = {}) {
       return entry;
     }
 
-    function openPopup() {
-      return openPage(`chrome-extension://${extensionId}/popup.html`);
+    async function openPopup() {
+      const entry = await openPage(`chrome-extension://${extensionId}/popup.html`);
+      await waitForPopupReady(entry.page);
+      return entry;
     }
 
     function clearStorage() {
@@ -316,23 +383,29 @@ async function launchExtensionHarness(options = {}) {
       serviceWorkerLogs.length = 0;
     }
 
-    async function runWithArtifacts(testName, fn, overrideArtifactDir) {
-      const targetDir = overrideArtifactDir ? resolveArtifactDir(overrideArtifactDir) : artifactDir;
+    async function runWithArtifacts(testName, fn, runOptions) {
+      const resolved = normalizeRunOptions(runOptions, artifactDir, defaultTrace);
+      const traceState = { active: await startTraceSafely(context, testName, resolved.trace) };
+      const saveTrace = createTraceSaver(context, traceState);
       try {
         return await fn();
       } catch (error) {
         await captureArtifactsSafely({
-          artifactDir: targetDir,
+          artifactDir: resolved.artifactDir,
           testName,
           error,
           trackedPages,
           mockState: mock.state,
           serviceWorkerUrl: serviceWorker.url(),
           serviceWorkerLogs,
-          readStorage
+          readStorage,
+          hostSelector: HOST_SELECTOR,
+          maxShadowDomChars: resolved.maxShadowDomChars,
+          saveTrace
         });
         throw error;
       } finally {
+        await discardTraceIfActive(context, testName, traceState);
         await closeOpenPages();
       }
     }
@@ -372,6 +445,7 @@ module.exports = {
   waitForCondition,
   waitForText,
   waitForInputValue,
+  waitForPopupReady,
   waitForAttribute,
   waitForBackgroundColor,
   waitForComputedStyle,

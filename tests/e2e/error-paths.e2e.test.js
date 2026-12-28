@@ -14,9 +14,12 @@ const {
   makeRateLimitExhaustedResponse,
   makeGraphqlErrorResponse
 } = require("./helpers/mock-github-routes");
+const { verifyZipBuffer } = require("../../scripts/lib/zip-writer");
+const { compactShadowDomHtml } = require("./helpers/e2e-artifacts");
 const {
   shadowLocator,
   waitForText,
+  waitForPopupReady,
   waitForAttribute,
   readCardBoxes,
   readEdgeDescriptors,
@@ -126,29 +129,105 @@ async function runTokenizedRateLimitFallbackCheck() {
   await popup.page.close();
 }
 
+function assertValidTraceZip(zipPath) {
+  const entries = verifyZipBuffer(fs.readFileSync(zipPath));
+  const names = entries.map((entry) => entry.name);
+  assert.ok(names.includes("trace.trace"), `Expected trace.trace in ${names.join(", ")}`);
+  assert.ok(names.includes("trace.network"), `Expected trace.network in ${names.join(", ")}`);
+}
+
+function assertShadowDomSnapshot(snapshotPath) {
+  const html = fs.readFileSync(snapshotPath, "utf8");
+  assert.ok(html.includes("<!-- style omitted -->"));
+  assert.equal(html.includes("<style"), false);
+  assert.ok(html.includes('id="launcher"'));
+  assert.ok(html.includes('id="panel"'));
+  assert.ok(html.includes(`data-node-id="${REPO_SLUG}#10"`));
+  assert.ok(html.includes(`data-edge-key="${REPO_SLUG}#5-&gt;${REPO_SLUG}#10"`));
+}
+
+function assertCapturedShadowReport(shadowDom, shadowName) {
+  assert.equal(shadowDom.present, true);
+  assert.equal(shadowDom.file, shadowName);
+  assert.equal(shadowDom.truncated, false);
+  assert.equal(shadowDom.error, "");
+  assert.equal(shadowDom.summary.panelHidden, false);
+  assert.equal(shadowDom.summary.nodeCount, 3);
+  assert.equal(shadowDom.summary.edgeCount, 2);
+  assert.ok(shadowDom.summary.statusText.includes("3 Issues"));
+}
+
+function assertCapturedDiagnosticsLog(logText, traceName, shadowName) {
+  assert.ok(logText.includes("Simulated E2E assertion failure"));
+  assert.ok(logText.includes(DETAIL_URL));
+  assert.ok(logText.includes(traceName));
+  assert.ok(logText.includes(shadowName));
+}
+
 function assertCapturedFailureFiles(tempDir) {
   const files = fs.readdirSync(tempDir);
   const pngName = files.find((name) => name.endsWith(".png"));
+  const traceName = files.find((name) => name.endsWith("-trace.zip"));
+  const shadowName = files.find((name) => name.endsWith("-shadow-dom.html"));
   const jsonName = files.find((name) => name.endsWith("-diagnostics.json"));
   const logName = files.find((name) => name.endsWith("-diagnostics.log"));
   assert.ok(pngName, `Expected PNG screenshot in ${files.join(", ")}`);
+  assert.ok(traceName, `Expected trace ZIP in ${files.join(", ")}`);
+  assert.ok(shadowName, `Expected Shadow DOM snapshot in ${files.join(", ")}`);
   assert.ok(jsonName, `Expected diagnostics JSON in ${files.join(", ")}`);
   assert.ok(logName, `Expected diagnostics log in ${files.join(", ")}`);
 
   const pngBytes = fs.readFileSync(path.join(tempDir, pngName));
   assert.deepEqual(pngBytes.subarray(0, PNG_SIGNATURE.length), PNG_SIGNATURE);
   assert.ok(pngBytes.length > 1000, `Expected non-empty PNG screenshot, got ${pngBytes.length} bytes`);
+  assertValidTraceZip(path.join(tempDir, traceName));
+  assertShadowDomSnapshot(path.join(tempDir, shadowName));
 
   const report = JSON.parse(fs.readFileSync(path.join(tempDir, jsonName), "utf8"));
   assert.equal(report.testName, "forced-failure-check");
   assert.equal(report.error.message, "Simulated E2E assertion failure");
+  assert.deepEqual(report.trace, { enabled: true, file: traceName, error: "" });
   assert.equal(report.pages.length, 1);
   assert.equal(report.pages[0].url, DETAIL_URL);
+  assertCapturedShadowReport(report.pages[0].shadowDom, shadowName);
   assert.ok(report.mockState);
 
+  assertCapturedDiagnosticsLog(
+    fs.readFileSync(path.join(tempDir, logName), "utf8"),
+    traceName,
+    shadowName
+  );
+  return files.length;
+}
+
+function assertDisabledTraceAndNoShadowFiles(tempDir) {
+  const files = fs.readdirSync(tempDir);
+  const pngName = files.find((name) => name.endsWith(".png"));
+  const jsonName = files.find((name) => name.endsWith("-diagnostics.json"));
+  const logName = files.find((name) => name.endsWith("-diagnostics.log"));
+  assert.equal(files.some((name) => name.endsWith(".zip")), false);
+  assert.equal(files.some((name) => name.endsWith("-shadow-dom.html")), false);
+  assert.ok(pngName, `Expected PNG screenshot in ${files.join(", ")}`);
+  assert.ok(jsonName, `Expected diagnostics JSON in ${files.join(", ")}`);
+  assert.ok(logName, `Expected diagnostics log in ${files.join(", ")}`);
+
+  const report = JSON.parse(fs.readFileSync(path.join(tempDir, jsonName), "utf8"));
+  assert.deepEqual(report.trace, { enabled: false, file: "", error: "" });
+  assert.equal(report.pages[0].shadowDom.present, false);
+  assert.equal(report.pages[0].shadowDom.file, "");
+
   const logText = fs.readFileSync(path.join(tempDir, logName), "utf8");
-  assert.ok(logText.includes("Simulated E2E assertion failure"));
-  assert.ok(logText.includes(DETAIL_URL));
+  assert.ok(logText.includes("Trace: disabled"));
+  assert.ok(logText.includes("shadowDom: absent"));
+}
+
+function assertCompactShadowDomTruncation() {
+  const result = compactShadowDomHtml("<style>.x { color: red; }</style><div><span>1234567890</span></div>", 32);
+  assert.equal(result.truncated, true);
+  assert.equal(result.length, 32);
+  assert.ok(result.originalLength > 32);
+  assert.ok(result.html.includes("<!-- style omitted -->"));
+  assert.ok(result.html.includes("<!-- truncated ("));
 }
 
 before(async () => {
@@ -260,6 +339,7 @@ runE2eTest("popup switches to manual REST mode, persists across reload, and skip
   });
 
   await popup.page.reload({ waitUntil: "domcontentloaded" });
+  await waitForPopupReady(popup.page);
   assert.equal(await popup.page.locator("#load-mode").inputValue(), "rest");
   assert.equal(await popup.page.locator("#token").inputValue(), TEST_TOKEN);
 
@@ -339,22 +419,48 @@ async function openDetailAndWaitLauncher() {
 }
 
 async function simulateFailedDetailCheck() {
-  await openDetailAndWaitLauncher();
+  await openPanelAndWaitStatus(DETAIL_URL, "3 Issues");
   throw new Error("Simulated E2E assertion failure");
 }
 
-test("failure artifact harness writes screenshots and diagnostics only on test failure", async () => {
+async function simulateFailedPopupCheck() {
+  const { page } = await harness.openPopup();
+  await page.locator("#token").waitFor({ state: "visible", timeout: 10000 });
+  throw new Error("Simulated popup failure");
+}
+
+test("failure artifact harness writes screenshots, traces, shadow DOM snapshots, and diagnostics only on test failure", async () => {
   const tempArtifacts = fs.mkdtempSync(path.join(os.tmpdir(), "gh-dep-graph-artifacts-"));
+  const tempDisabledArtifacts = fs.mkdtempSync(path.join(os.tmpdir(), "gh-dep-graph-artifacts-notrace-"));
   try {
     await harness.runWithArtifacts("passing-check", openDetailAndWaitLauncher, tempArtifacts);
     assert.deepEqual(fs.readdirSync(tempArtifacts), []);
 
     await assert.rejects(
-      () => harness.runWithArtifacts("forced-failure-check", simulateFailedDetailCheck, tempArtifacts),
+      () =>
+        harness.runWithArtifacts("forced-failure-check", simulateFailedDetailCheck, {
+          artifactDir: tempArtifacts,
+          trace: true
+        }),
       /Simulated E2E assertion failure/
     );
-    assertCapturedFailureFiles(tempArtifacts);
+    const fileCountAfterFailure = assertCapturedFailureFiles(tempArtifacts);
+
+    await harness.runWithArtifacts("passing-after-failure", openDetailAndWaitLauncher, tempArtifacts);
+    assert.equal(fs.readdirSync(tempArtifacts).length, fileCountAfterFailure);
+
+    await assert.rejects(
+      () =>
+        harness.runWithArtifacts("trace-disabled-popup-failure", simulateFailedPopupCheck, {
+          artifactDir: tempDisabledArtifacts,
+          trace: false
+        }),
+      /Simulated popup failure/
+    );
+    assertDisabledTraceAndNoShadowFiles(tempDisabledArtifacts);
+    assertCompactShadowDomTruncation();
   } finally {
     fs.rmSync(tempArtifacts, { recursive: true, force: true });
+    fs.rmSync(tempDisabledArtifacts, { recursive: true, force: true });
   }
 });
