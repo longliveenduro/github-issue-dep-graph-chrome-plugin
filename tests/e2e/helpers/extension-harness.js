@@ -101,6 +101,103 @@ async function waitForBackgroundColor(locator, expected, timeoutMs) {
   );
 }
 
+function readStyleProperty(locator, property) {
+  return locator.evaluate((el, prop) => getComputedStyle(el)[prop], property);
+}
+
+async function waitForComputedStyle(locator, property, expected, timeoutMs) {
+  let lastValue = "";
+  const readMatch = async () => {
+    lastValue = await readStyleProperty(locator, property);
+    return lastValue === expected;
+  };
+  await waitForCondition(
+    readMatch,
+    timeoutMs,
+    () => `Timed out waiting for style ${property}="${expected}". Last value: "${lastValue}"`
+  );
+}
+
+async function readViewportMetrics(page) {
+  const viewport = shadowLocator(page, "#viewport");
+  const box = await viewport.boundingBox();
+  const metrics = await viewport.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      clientWidth: el.clientWidth,
+      clientHeight: el.clientHeight,
+      scrollWidth: el.scrollWidth,
+      scrollHeight: el.scrollHeight,
+      scrollLeft: el.scrollLeft,
+      scrollTop: el.scrollTop,
+      pannable: el.classList.contains("pannable"),
+      panning: el.classList.contains("panning"),
+      cursor: style.cursor,
+      userSelect: style.userSelect
+    };
+  });
+  return Object.assign({ box }, metrics);
+}
+
+async function readCanvasMetrics(page) {
+  const stage = shadowLocator(page, "#canvas-stage");
+  const canvas = shadowLocator(page, "#canvas");
+  const stageBox = await stage.boundingBox();
+  const stageSize = await stage.evaluate((el) => ({
+    width: el.style.width,
+    height: el.style.height
+  }));
+  const canvasInfo = await canvas.evaluate((el) => ({
+    width: el.style.width,
+    height: el.style.height,
+    transform: el.style.transform,
+    computedTransform: getComputedStyle(el).transform,
+    isHighlighting: el.classList.contains("is-highlighting")
+  }));
+  return Object.assign({ stageBox, stageWidth: stageSize.width, stageHeight: stageSize.height }, canvasInfo);
+}
+
+async function readCardDetails(page, nodeId) {
+  const card = shadowLocator(page, `#canvas a.node[data-node-id="${nodeId}"]`);
+  return card.evaluate((el) => {
+    function textOf(node) {
+      return node ? node.textContent : "";
+    }
+    const style = getComputedStyle(el);
+    const stateEl = el.querySelector(".state");
+    return {
+      classes: Array.from(el.classList),
+      href: el.getAttribute("href"),
+      draggable: el.draggable,
+      nodeIdText: textOf(el.querySelector(".node-id")),
+      badgeText: textOf(el.querySelector(".badge")),
+      stateText: textOf(stateEl),
+      stateClasses: stateEl ? Array.from(stateEl.classList) : [],
+      opacity: style.opacity,
+      borderTopStyle: style.borderTopStyle,
+      borderRightStyle: style.borderRightStyle,
+      borderBottomStyle: style.borderBottomStyle,
+      borderLeftStyle: style.borderLeftStyle,
+      borderTopWidth: style.borderTopWidth,
+      borderTopColor: style.borderTopColor
+    };
+  });
+}
+
+async function readEdgeStyle(page, edgeKey) {
+  const edge = shadowLocator(page, `svg.edges path.edge[data-edge-key="${edgeKey}"]`);
+  return edge.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      classes: Array.from(el.classList),
+      markerEnd: el.getAttribute("marker-end"),
+      stroke: style.stroke,
+      strokeWidth: style.strokeWidth,
+      opacity: style.opacity
+    };
+  });
+}
+
 async function readCardBoxes(page) {
   const cards = shadowLocator(page, "#canvas a.node[data-node-id]");
   const count = await cards.count();
@@ -277,6 +374,11 @@ module.exports = {
   waitForInputValue,
   waitForAttribute,
   waitForBackgroundColor,
+  waitForComputedStyle,
+  readViewportMetrics,
+  readCanvasMetrics,
+  readCardDetails,
+  readEdgeStyle,
   readCardBoxes,
   readEdgeDescriptors,
   launchExtensionHarness

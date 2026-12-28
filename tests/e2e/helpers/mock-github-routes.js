@@ -12,7 +12,7 @@ const ISSUE_HTML_PATHS = new Set([
   `/${REPO_OWNER}/${REPO_NAME}/pulls`
 ]);
 
-function makeRestIssue(number, title, summary) {
+function makeRestIssue(number, title, summary, overrides) {
   const issue = {
     number,
     title,
@@ -22,7 +22,15 @@ function makeRestIssue(number, title, summary) {
     pull_request: null
   };
   if (summary) issue.issue_dependencies_summary = summary;
-  return issue;
+  return overrides ? Object.assign(issue, overrides) : issue;
+}
+
+function makeExternalRestIssue(owner, repo, number, title, overrides) {
+  const externalMeta = {
+    html_url: `${GITHUB_ORIGIN}/${owner}/${repo}/issues/${number}`,
+    repository_url: `${API_ORIGIN}/repos/${owner}/${repo}`
+  };
+  return makeRestIssue(number, title, null, Object.assign(externalMeta, overrides));
 }
 
 function makeSummary(blockedBy, blocking) {
@@ -285,11 +293,15 @@ function handleUnexpected(state, route) {
   return route.abort("blockedbyclient");
 }
 
-function handleGithubPage(state, route, parsed) {
+function isAllowedHtmlPath(config, pathname) {
+  return ISSUE_HTML_PATHS.has(pathname) || config.extraHtmlPaths.has(pathname);
+}
+
+function handleGithubPage(state, config, route, parsed) {
   if (parsed.pathname === "/favicon.ico") {
     return route.fulfill({ status: 204, body: "" });
   }
-  if (!ISSUE_HTML_PATHS.has(parsed.pathname)) {
+  if (!isAllowedHtmlPath(config, parsed.pathname)) {
     return handleUnexpected(state, route);
   }
   state.pageRequests.push(parsed.pathname);
@@ -342,7 +354,8 @@ function createMockGithubRoutes() {
     graphqlDefault: null,
     graphqlByOperation: new Map(),
     restDefault: null,
-    restByPath: new Map()
+    restByPath: new Map(),
+    extraHtmlPaths: new Set()
   };
 
   function clearOverrides() {
@@ -350,6 +363,17 @@ function createMockGithubRoutes() {
     config.restDefault = null;
     config.graphqlByOperation.clear();
     config.restByPath.clear();
+    config.extraHtmlPaths.clear();
+  }
+
+  function addHtmlPath(pathname) {
+    config.extraHtmlPaths.add(pathname);
+  }
+
+  function setRestFixtures(entries) {
+    for (const [pathname, body] of entries) {
+      config.restByPath.set(pathname, { status: 200, body });
+    }
   }
 
   function setGraphqlError(spec, operationName) {
@@ -384,12 +408,21 @@ function createMockGithubRoutes() {
     const urlString = route.request().url();
     if (isAllowedInternalUrl(urlString)) return route.continue();
     const parsed = new URL(urlString);
-    if (parsed.origin === GITHUB_ORIGIN) return handleGithubPage(state, route, parsed);
+    if (parsed.origin === GITHUB_ORIGIN) return handleGithubPage(state, config, route, parsed);
     if (parsed.origin === API_ORIGIN) return handleApiRoute(route, parsed);
     return handleUnexpected(state, route);
   }
 
-  return { state, handleRoute, reset, clearOverrides, setGraphqlError, setRestError };
+  return {
+    state,
+    handleRoute,
+    reset,
+    clearOverrides,
+    setGraphqlError,
+    setRestError,
+    setRestFixtures,
+    addHtmlPath
+  };
 }
 
 module.exports = {
@@ -397,6 +430,9 @@ module.exports = {
   REPO_NAME,
   GITHUB_ORIGIN,
   API_ORIGIN,
+  makeRestIssue,
+  makeExternalRestIssue,
+  makeSummary,
   makeHttpErrorResponse,
   makeRateLimitExhaustedResponse,
   makeGraphqlErrorResponse,
