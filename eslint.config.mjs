@@ -74,6 +74,11 @@ export default [
   },
   {
     files: ["popup.js"],
+    rules: {
+      complexity: ["error", { max: 5 }],
+      "max-depth": ["error", 1],
+      "max-nested-callbacks": ["error", 1]
+    },
     languageOptions: {
       globals: {
         chrome: "readonly",
@@ -84,7 +89,8 @@ export default [
   {
     files: ["scripts/**/*.js"],
     rules: {
-      complexity: ["error", { max: 5 }]
+      complexity: ["error", { max: 5 }],
+      "max-nested-callbacks": ["error", 1]
     },
     languageOptions: {
       globals: {

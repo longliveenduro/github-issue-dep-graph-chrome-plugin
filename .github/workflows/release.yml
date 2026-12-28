@@ -3,11 +3,12 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "[0-9]*"
+      - "v[0-9]*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release-Tag (z. B. v1.5.1; leer = aus manifest.json ableiten)"
+        description: "Release-Tag (z. B. 0.2.0 oder v0.2.0; leer = aus manifest.json ableiten)"
         required: false
         type: string
       create_release:
@@ -43,7 +44,7 @@ jobs:
             if [ -n "${INPUT_TAG}" ]; then
               TAG_NAME="${INPUT_TAG}"
             else
-              TAG_NAME="v$(node -p 'require("./manifest.json").version')"
+              TAG_NAME="$(node -p 'require("./manifest.json").version')"
             fi
             if [ "${INPUT_CREATE_RELEASE}" = "true" ]; then
               SHOULD_RELEASE="true"
@@ -51,20 +52,30 @@ jobs:
               SHOULD_RELEASE="false"
             fi
           fi
-          node scripts/validate-manifest.js --tag "$TAG_NAME"
+          RELEASE_VERSION="$(TAG_NAME="$TAG_NAME" node -e 'const { parseReleaseTag } = require("./scripts/lib/manifest-validator"); const v = parseReleaseTag(process.env.TAG_NAME); if (!v) { console.error(`Invalid release tag: ${process.env.TAG_NAME}`); process.exit(1); } console.log(v);')"
           {
             echo "tag_name=${TAG_NAME}"
+            echo "release_version=${RELEASE_VERSION}"
             echo "should_release=${SHOULD_RELEASE}"
           } >> "$GITHUB_OUTPUT"
-      - run: npm run package
-      - name: Verify packaged ZIP and checksum
+      - name: Package extension with version from tag
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+        run: npm run package -- --tag "$TAG_NAME"
+      - name: Validate packaged manifest and verify ZIP and checksum
         id: verify
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
         run: |
-          ZIP_FILE="$(find dist -maxdepth 1 -name '*.zip' -print -quit)"
-          test -n "$ZIP_FILE"
+          node scripts/validate-manifest.js --root dist/unpacked --tag "$TAG_NAME"
+          ZIP_FILE="dist/github-issue-dep-graph-chrome-plugin-v${RELEASE_VERSION}.zip"
           SHA_FILE="${ZIP_FILE}.sha256"
+          test -f "$ZIP_FILE"
           test -f "$SHA_FILE"
           unzip -t "$ZIP_FILE"
+          ZIP_VERSION="$(unzip -p "$ZIP_FILE" manifest.json | node -e 'const fs = require("fs"); console.log(JSON.parse(fs.readFileSync(0, "utf8")).version);')"
+          test "$ZIP_VERSION" = "$RELEASE_VERSION"
           (cd dist && sha256sum -c "$(basename "$SHA_FILE")")
           {
             echo "zip_file=${ZIP_FILE}"
@@ -75,8 +86,8 @@ jobs:
         with:
           name: chrome-extension-${{ steps.meta.outputs.tag_name }}
           path: |
-            dist/*.zip
-            dist/*.sha256
+            ${{ steps.verify.outputs.zip_file }}
+            ${{ steps.verify.outputs.sha_file }}
           if-no-files-found: error
       - name: Publish GitHub Release
         if: steps.meta.outputs.should_release == 'true'

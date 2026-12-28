@@ -94,7 +94,7 @@ function resolveTargetVersion(currentVersion, targetSpec) {
   return {
     currentVersion,
     nextVersion,
-    tag: `v${nextVersion}`
+    tag: nextVersion
   };
 }
 

@@ -8,8 +8,10 @@ const ROOT_DIR = path.join(__dirname, "..", "..");
 const POPUP_HTML = fs.readFileSync(path.join(ROOT_DIR, "popup.html"), "utf8");
 const POPUP_SCRIPT_PATH = path.join(ROOT_DIR, "popup.js");
 const POPUP_SCRIPT = fs.readFileSync(POPUP_SCRIPT_PATH, "utf8");
+const DEFAULT_MANIFEST = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "manifest.json"), "utf8"));
 
-function createRuntimeStub(onMessage) {
+function createRuntimeStub(onMessage, manifestOptions) {
+  const cfg = manifestOptions || {};
   let lastError = null;
   const sentMessages = [];
   const pendingRequests = [];
@@ -46,6 +48,10 @@ function createRuntimeStub(onMessage) {
     }
   };
 
+  if (!cfg.omitGetManifest) {
+    runtime.getManifest = () => cfg.manifest;
+  }
+
   return { runtime, sentMessages, pendingRequests, withLastError };
 }
 
@@ -62,7 +68,11 @@ function createPopupEnv(options) {
   });
   const win = dom.window;
   const doc = win.document;
-  const runtimeStub = createRuntimeStub(opts.onMessage);
+  const manifest = Object.prototype.hasOwnProperty.call(opts, "manifest") ? opts.manifest : DEFAULT_MANIFEST;
+  const runtimeStub = createRuntimeStub(opts.onMessage, {
+    manifest,
+    omitGetManifest: Boolean(opts.omitGetManifest)
+  });
   const hookHelpers = { withLastError: runtimeStub.withLastError };
   const storageStub = createStorageLocalStub(Object.assign({}, opts, {
     onGet: bindStorageHook(opts.onGet, hookHelpers),
@@ -93,6 +103,7 @@ function createPopupEnv(options) {
     emitStorageChange: storageStub.emitChange,
     sentMessages: runtimeStub.sentMessages,
     pendingRequests: runtimeStub.pendingRequests,
+    versionBadge: doc.getElementById("extension-version"),
     tokenForm: doc.getElementById("token-form"),
     tokenInput: doc.getElementById("token"),
     saveButton: doc.getElementById("save"),

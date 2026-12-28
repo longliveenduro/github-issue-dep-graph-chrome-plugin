@@ -3,7 +3,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { validateManifestFile } = require("./manifest-validator");
+const { parseReleaseTag, validateChromeVersion, validateManifestFile } = require("./manifest-validator");
 const { compareCodePoints, createZipBuffer, verifyZipBuffer } = require("./zip-writer");
 
 const ALLOWLIST_FILES = [
@@ -83,26 +83,75 @@ function assertNoForbiddenFiles(files) {
   }
 }
 
-function copyRuntimeFile(rootDir, unpackedDir, relPath) {
+function resolveTagOverride(tag) {
+  const parsed = parseReleaseTag(tag);
+  if (!parsed) {
+    throw new Error(`Invalid release tag "${String(tag)}" (expected [v]<major>[.<minor>[.<patch>[.<build>]]])`);
+  }
+  return parsed;
+}
+
+function resolveExplicitVersionOverride(version) {
+  const check = validateChromeVersion(version);
+  if (!check.ok) {
+    throw new Error(`Invalid package version: ${check.error}`);
+  }
+  return version;
+}
+
+function assertSingleVersionOption(options) {
+  if (options.tag !== undefined && options.version !== undefined) {
+    throw new Error("Cannot specify both tag and version overrides");
+  }
+}
+
+function resolveVersionOverride(options) {
+  assertSingleVersionOption(options);
+  if (options.tag !== undefined) return resolveTagOverride(options.tag);
+  if (options.version !== undefined) return resolveExplicitVersionOverride(options.version);
+  return null;
+}
+
+function buildManifestOverride(rootDir, versionOverride) {
+  if (!versionOverride) return null;
+  const manifestPath = path.join(rootDir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const updated = Object.assign({}, manifest, { version: versionOverride });
+  const content = Buffer.from(`${JSON.stringify(updated, null, 2)}\n`, "utf8");
+  return new Map([["manifest.json", content]]);
+}
+
+function copyRuntimeFile(rootDir, unpackedDir, relPath, fileOverrides) {
   const segments = relPath.split("/");
   const source = path.join(rootDir, ...segments);
   const destination = path.join(unpackedDir, ...segments);
   fs.mkdirSync(path.dirname(destination), { recursive: true });
+  if (fileOverrides && fileOverrides.has(relPath)) {
+    fs.writeFileSync(destination, fileOverrides.get(relPath));
+    return;
+  }
   fs.copyFileSync(source, destination);
 }
 
-function stageUnpackedFiles(rootDir, unpackedDir, runtimeFiles) {
+function stageUnpackedFiles(rootDir, unpackedDir, runtimeFiles, fileOverrides) {
   fs.rmSync(unpackedDir, { recursive: true, force: true });
   fs.mkdirSync(unpackedDir, { recursive: true });
   for (const relPath of runtimeFiles) {
-    copyRuntimeFile(rootDir, unpackedDir, relPath);
+    copyRuntimeFile(rootDir, unpackedDir, relPath, fileOverrides);
   }
 }
 
-function readZipEntries(rootDir, runtimeFiles) {
+function readRuntimeEntryData(rootDir, relPath, fileOverrides) {
+  if (fileOverrides && fileOverrides.has(relPath)) {
+    return fileOverrides.get(relPath);
+  }
+  return fs.readFileSync(path.join(rootDir, ...relPath.split("/")));
+}
+
+function readZipEntries(rootDir, runtimeFiles, fileOverrides) {
   return runtimeFiles.map((relPath) => ({
     name: relPath,
-    data: fs.readFileSync(path.join(rootDir, ...relPath.split("/")))
+    data: readRuntimeEntryData(rootDir, relPath, fileOverrides)
   }));
 }
 
@@ -150,8 +199,8 @@ function validateBeforePackaging(rootDir, runtimeFiles) {
   return validation;
 }
 
-function buildArchiveArtifact(rootDir, outDir, runtimeFiles, version, writeChecksum) {
-  const zipBuffer = createZipBuffer(readZipEntries(rootDir, runtimeFiles));
+function buildArchiveArtifact(rootDir, outDir, runtimeFiles, version, writeChecksum, fileOverrides) {
+  const zipBuffer = createZipBuffer(readZipEntries(rootDir, runtimeFiles, fileOverrides));
   assertVerifiedEntriesMatch(verifyZipBuffer(zipBuffer), runtimeFiles);
   const zipFileName = `${resolvePackageName(rootDir)}-v${version}.zip`;
   const zipPath = path.join(outDir, zipFileName);
@@ -161,23 +210,26 @@ function buildArchiveArtifact(rootDir, outDir, runtimeFiles, version, writeCheck
   return { zipPath, zipFileName, size: zipBuffer.length, sha256, checksumPath };
 }
 
-function resolveUnpackedDir(rootDir, outDir, runtimeFiles, writeUnpacked) {
+function resolveUnpackedDir(rootDir, outDir, runtimeFiles, writeUnpacked, fileOverrides) {
   if (!writeUnpacked) return null;
   const unpackedDir = path.join(outDir, "unpacked");
-  stageUnpackedFiles(rootDir, unpackedDir, runtimeFiles);
+  stageUnpackedFiles(rootDir, unpackedDir, runtimeFiles, fileOverrides);
   return unpackedDir;
 }
 
 function packageExtension(options = {}) {
   const rootDir = path.resolve(options.rootDir || path.join(__dirname, "..", ".."));
   const outDir = path.resolve(options.outDir || path.join(rootDir, "dist"));
+  const versionOverride = resolveVersionOverride(options);
   const runtimeFiles = collectRuntimeFiles(rootDir);
   assertNoForbiddenFiles(runtimeFiles);
   const validation = validateBeforePackaging(rootDir, runtimeFiles);
+  const effectiveVersion = versionOverride || validation.version;
+  const fileOverrides = buildManifestOverride(rootDir, versionOverride);
   fs.mkdirSync(outDir, { recursive: true });
-  const unpackedDir = resolveUnpackedDir(rootDir, outDir, runtimeFiles, options.writeUnpacked !== false);
-  const artifact = buildArchiveArtifact(rootDir, outDir, runtimeFiles, validation.version, options.writeChecksum !== false);
-  return Object.assign({ version: validation.version, files: runtimeFiles, unpackedDir }, artifact);
+  const unpackedDir = resolveUnpackedDir(rootDir, outDir, runtimeFiles, options.writeUnpacked !== false, fileOverrides);
+  const artifact = buildArchiveArtifact(rootDir, outDir, runtimeFiles, effectiveVersion, options.writeChecksum !== false, fileOverrides);
+  return Object.assign({ version: effectiveVersion, files: runtimeFiles, unpackedDir }, artifact);
 }
 
 module.exports = {
