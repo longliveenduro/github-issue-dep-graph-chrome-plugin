@@ -153,7 +153,7 @@ export default [
   {
     files: ["tests/e2e/*.e2e.test.js"],
     rules: {
-      complexity: ["error", { max: 4 }],
+      complexity: ["error", { max: 3 }],
       "max-depth": ["error", 1]
     }
   }
