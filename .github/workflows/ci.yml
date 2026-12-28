@@ -50,6 +50,7 @@ jobs:
         id: e2e
         env:
           E2E_ARTIFACT_DIR: test-results/e2e
+          E2E_TRACE: "1"
         run: |
           mkdir -p test-results/e2e
           set -o pipefail
