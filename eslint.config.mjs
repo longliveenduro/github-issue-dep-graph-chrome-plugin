@@ -147,5 +147,12 @@ export default [
       complexity: ["error", { max: 5 }],
       "max-nested-callbacks": ["error", 1]
     }
+  },
+  {
+    files: ["tests/e2e/*.e2e.test.js"],
+    rules: {
+      complexity: ["error", { max: 4 }],
+      "max-depth": ["error", 1]
+    }
   }
 ];
