@@ -2,7 +2,9 @@
 
 const assert = require("node:assert/strict");
 const { API_ORIGIN, TEST_TOKEN, nodeId, edgeKey } = require("./e2e-fixtures");
-const { readCardDetails } = require("./extension-harness");
+const { readCardDetails, waitForText } = require("./extension-harness");
+
+const ERROR_COLOR_RGB = "rgb(207, 34, 46)";
 
 function extractPageErrors(source) {
   return Array.isArray(source) ? source : source.pageErrors;
@@ -88,6 +90,14 @@ function assertRestAuth(req, expectedAuth) {
   if (expectedAuth !== undefined) assert.equal(req.authorization, expectedAuth);
 }
 
+async function assertErrorStatus(locator, expectedText) {
+  await waitForText(locator, expectedText);
+  assert.equal(await locator.getAttribute("class"), "status error");
+  assert.equal(await locator.getAttribute("title"), "");
+  const color = await locator.evaluate((el) => getComputedStyle(el).color);
+  assert.equal(color, ERROR_COLOR_RGB);
+}
+
 function assertAllRestRequests(reqs, expectedAuth) {
   assert.ok(reqs.length > 0, "Expected mocked REST requests");
   for (const req of reqs) {
@@ -97,6 +107,7 @@ function assertAllRestRequests(reqs, expectedAuth) {
 }
 
 module.exports = {
+  ERROR_COLOR_RGB,
   assertCleanRun,
   assertValidCardBox,
   assertValidCardBoxes,
@@ -106,6 +117,7 @@ module.exports = {
   assertValidListGraph,
   assertNonContextCards,
   assertNoTruncation,
+  assertErrorStatus,
   assertAllGraphqlWithToken,
   assertAllRestRequests
 };
