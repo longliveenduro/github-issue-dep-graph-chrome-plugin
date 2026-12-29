@@ -6,7 +6,9 @@ process.env.PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS = "1";
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { before, after, beforeEach, test } = require("node:test");
 const { chromium } = require("playwright");
+const { TEST_TOKEN } = require("./e2e-fixtures");
 const { createMockGithubRoutes } = require("./mock-github-routes");
 const {
   resolveArtifactDir,
@@ -39,12 +41,37 @@ function shadowLocator(page, selector) {
   return page.locator(`${HOST_SELECTOR} ${selector}`);
 }
 
+function cardLocator(page, id) {
+  return shadowLocator(page, `#canvas a.node[data-node-id="${id}"]`);
+}
+
+function edgeLocator(page, key) {
+  return shadowLocator(page, `svg.edges path.edge[data-edge-key="${key}"]`);
+}
+
+function navigateSpa(page, nextPath) {
+  return page.evaluate((targetPath) => {
+    history.pushState({}, "", targetPath);
+    document.dispatchEvent(new CustomEvent("turbo:load"));
+  }, nextPath);
+}
+
+function setColorMode(page, mode) {
+  return page.evaluate((nextMode) => {
+    document.documentElement.setAttribute("data-color-mode", nextMode);
+  }, mode);
+}
+
+function resolveTimeout(timeoutMs) {
+  return timeoutMs || 10000;
+}
+
 function shouldKeepWaiting(result, deadline) {
   return !result && Date.now() < deadline;
 }
 
 async function waitForCondition(checkFn, timeoutMs, describeFailure) {
-  const deadline = Date.now() + (timeoutMs || 10000);
+  const deadline = Date.now() + resolveTimeout(timeoutMs);
   let result = await checkFn();
   while (shouldKeepWaiting(result, deadline)) {
     await delay(50);
@@ -174,7 +201,7 @@ async function readCanvasMetrics(page) {
 }
 
 async function readCardDetails(page, nodeId) {
-  const card = shadowLocator(page, `#canvas a.node[data-node-id="${nodeId}"]`);
+  const card = cardLocator(page, nodeId);
   return card.evaluate((el) => {
     function textOf(node) {
       return node ? node.textContent : "";
@@ -201,7 +228,7 @@ async function readCardDetails(page, nodeId) {
 }
 
 async function readEdgeStyle(page, edgeKey) {
-  const edge = shadowLocator(page, `svg.edges path.edge[data-edge-key="${edgeKey}"]`);
+  const edge = edgeLocator(page, edgeKey);
   return edge.evaluate((el) => {
     const style = getComputedStyle(el);
     return {
@@ -314,11 +341,41 @@ function resolveRunTrace(rawTrace, fallbackTrace) {
   return typeof rawTrace === "boolean" ? rawTrace : fallbackTrace;
 }
 
+async function closePages(pages) {
+  for (const page of pages) await closeSinglePage(page);
+}
+
+async function openPanelAndWaitStatus(harness, url, expectedStatusSubstring) {
+  const { page, pageErrors } = await harness.openPage(url);
+  await shadowLocator(page, "#launcher").waitFor({ state: "visible", timeout: 10000 });
+  await shadowLocator(page, "#launcher").click();
+  await shadowLocator(page, "#panel").waitFor({ state: "visible", timeout: 10000 });
+  const statusText = await waitForText(shadowLocator(page, "#status"), expectedStatusSubstring);
+  return { page, pageErrors, statusText };
+}
+
+async function saveTokenInPopup(popupPage, rawToken) {
+  await popupPage.locator("#token").fill(rawToken);
+  await popupPage.locator("#save").click();
+  await waitForText(popupPage.locator("#status"), "Token lokal gespeichert.");
+}
+
+async function openAuthenticatedPanel(harness, url, expectedStatusSubstring, rawToken) {
+  const popup = await harness.openPopup();
+  await saveTokenInPopup(popup.page, rawToken || TEST_TOKEN);
+  const panel = await openPanelAndWaitStatus(harness, url, expectedStatusSubstring);
+  return { popup, panel };
+}
+
+function asPlainObject(value) {
+  return value && typeof value === "object" ? value : {};
+}
+
 function normalizeRunOptions(runOptions, defaultArtifactDir, defaultTrace) {
   if (typeof runOptions === "string") {
     return { artifactDir: resolveArtifactDir(runOptions), trace: defaultTrace, maxShadowDomChars: undefined };
   }
-  const opts = runOptions && typeof runOptions === "object" ? runOptions : {};
+  const opts = asPlainObject(runOptions);
   return {
     artifactDir: resolveRunArtifactDir(opts.artifactDir, defaultArtifactDir),
     trace: resolveRunTrace(opts.trace, defaultTrace),
@@ -392,7 +449,7 @@ async function launchExtensionHarness(options = {}) {
       const traceState = { active: await startTraceSafely(context, testName, resolved.trace) };
       const saveTrace = createTraceSaver(context, traceState);
       try {
-        return await fn();
+        return await fn(harnessApi);
       } catch (error) {
         await captureArtifactsSafely({
           artifactDir: resolved.artifactDir,
@@ -420,7 +477,7 @@ async function launchExtensionHarness(options = {}) {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     }
 
-    return {
+    const harnessApi = {
       context,
       serviceWorker,
       extensionId,
@@ -435,6 +492,7 @@ async function launchExtensionHarness(options = {}) {
       runWithArtifacts,
       close
     };
+    return harnessApi;
   } catch (error) {
     await context.close();
     fs.rmSync(userDataDir, { recursive: true, force: true });
@@ -442,10 +500,40 @@ async function launchExtensionHarness(options = {}) {
   }
 }
 
+function createE2eSuite(options) {
+  let harness;
+  before(async () => {
+    harness = await launchExtensionHarness(options);
+  });
+  after(async () => {
+    if (harness) await harness.close();
+  });
+  beforeEach(async () => {
+    await harness.resetState();
+  });
+  function runE2eTest(title, fn) {
+    test(title, (t) => harness.runWithArtifacts(t.name, fn));
+  }
+  return {
+    get harness() {
+      return harness;
+    },
+    runE2eTest
+  };
+}
+
 module.exports = {
   HOST_SELECTOR,
   UNPACKED_DIR,
   shadowLocator,
+  cardLocator,
+  edgeLocator,
+  navigateSpa,
+  setColorMode,
+  closePages,
+  openPanelAndWaitStatus,
+  saveTokenInPopup,
+  openAuthenticatedPanel,
   waitForCondition,
   waitForText,
   waitForInputValue,
@@ -459,5 +547,6 @@ module.exports = {
   readEdgeStyle,
   readCardBoxes,
   readEdgeDescriptors,
-  launchExtensionHarness
+  launchExtensionHarness,
+  createE2eSuite
 };

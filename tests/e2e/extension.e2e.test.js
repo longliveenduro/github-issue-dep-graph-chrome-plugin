@@ -3,12 +3,17 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { before, after, beforeEach, test } = require("node:test");
 const REPO_MANIFEST = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "manifest.json"), "utf8"));
-const { REPO_OWNER, REPO_NAME, GITHUB_ORIGIN, API_ORIGIN } = require("./helpers/mock-github-routes");
+const { REPO_SLUG, DETAIL_URL, LIST_URL, TEST_TOKEN, edgeKey } = require("./helpers/e2e-fixtures");
 const {
   HOST_SELECTOR,
   shadowLocator,
+  navigateSpa,
+  setColorMode,
+  closePages,
+  openPanelAndWaitStatus,
+  saveTokenInPopup,
+  openAuthenticatedPanel,
   waitForCondition,
   waitForText,
   waitForInputValue,
@@ -16,74 +21,22 @@ const {
   waitForBackgroundColor,
   readCardBoxes,
   readEdgeDescriptors,
-  launchExtensionHarness
+  createE2eSuite
 } = require("./helpers/extension-harness");
+const {
+  assertCleanRun,
+  assertValidCardBox,
+  assertValidCardBoxes,
+  assertValidEdges,
+  assertValidDetailGraph,
+  assertValidListGraph,
+  assertAllGraphqlWithToken,
+  assertAllRestRequests
+} = require("./helpers/e2e-assertions");
 
-const REPO_SLUG = `${REPO_OWNER}/${REPO_NAME}`;
-const DETAIL_URL = `${GITHUB_ORIGIN}/${REPO_SLUG}/issues/10`;
-const LIST_URL = `${GITHUB_ORIGIN}/${REPO_SLUG}/issues`;
-const TEST_TOKEN = "ghp_e2e_secret_token";
+const { runE2eTest } = createE2eSuite();
 
-let harness;
-
-function runE2eTest(title, fn) {
-  test(title, (t) => harness.runWithArtifacts(t.name, fn));
-}
-
-function assertCleanRun(pageErrors) {
-  assert.deepEqual(harness.mockState.unexpectedRequests, []);
-  assert.deepEqual(pageErrors, []);
-}
-
-function assertValidCardBox(box, label) {
-  assert.ok(box, `Expected bounding box for ${label}`);
-  assert.ok(box.width >= 180, `Expected ${label} width >= 180, got ${box.width}`);
-  assert.ok(box.height >= 90, `Expected ${label} height >= 90, got ${box.height}`);
-}
-
-function assertValidEdges(edgeInfo, expectedKeys) {
-  assert.ok(edgeInfo.svgBox, "Expected SVG edges bounding box");
-  assert.ok(edgeInfo.svgBox.width > 0);
-  assert.ok(edgeInfo.svgBox.height > 0);
-  const actualKeys = edgeInfo.edges.map((edge) => edge.key).sort();
-  assert.deepEqual(actualKeys, expectedKeys);
-  for (const edge of edgeInfo.edges) {
-    assert.ok(edge.d && edge.d.startsWith("M "), `Invalid path data for ${edge.key}: ${edge.d}`);
-  }
-}
-
-async function openAndLoadGraph(url, expectedStatusSubstring) {
-  const { page, pageErrors } = await harness.openPage(url);
-  await shadowLocator(page, "#launcher").waitFor({ state: "visible", timeout: 10000 });
-  await shadowLocator(page, "#launcher").click();
-  await shadowLocator(page, "#panel").waitFor({ state: "visible", timeout: 10000 });
-  await waitForText(shadowLocator(page, "#status"), expectedStatusSubstring);
-  return { page, pageErrors };
-}
-
-async function saveTokenInPopup(popupPage, rawToken) {
-  await popupPage.locator("#token").fill(rawToken);
-  await popupPage.locator("#save").click();
-  await waitForText(popupPage.locator("#status"), "Token lokal gespeichert.");
-}
-
-async function closePages(pages) {
-  for (const page of pages) await page.close();
-}
-
-before(async () => {
-  harness = await launchExtensionHarness();
-});
-
-after(async () => {
-  if (harness) await harness.close();
-});
-
-beforeEach(async () => {
-  await harness.resetState();
-});
-
-runE2eTest("issue detail page injects launcher, renders SVG edges, and positions cards topologically", async () => {
+runE2eTest("issue detail page injects launcher, renders SVG edges, and positions cards topologically", async (harness) => {
   const { page, pageErrors } = await harness.openPage(DETAIL_URL);
   const launcher = shadowLocator(page, "#launcher");
   await launcher.waitFor({ state: "visible", timeout: 10000 });
@@ -98,32 +51,17 @@ runE2eTest("issue detail page injects launcher, renders SVG edges, and positions
     "3 Issues · 1 blockieren dieses Ticket · 1 werden davon blockiert · 2 Kanten"
   );
 
-  const edgeInfo = await readEdgeDescriptors(page);
-  assertValidEdges(edgeInfo, [
-    `${REPO_SLUG}#10->${REPO_SLUG}#12`,
-    `${REPO_SLUG}#5->${REPO_SLUG}#10`
-  ]);
-
   const boxes = await readCardBoxes(page);
-  assertValidCardBox(boxes[`${REPO_SLUG}#5`], "#5");
-  assertValidCardBox(boxes[`${REPO_SLUG}#10`], "#10");
-  assertValidCardBox(boxes[`${REPO_SLUG}#12`], "#12");
-  assert.equal(boxes[`${REPO_SLUG}#10`].isRoot, true);
-  assert.ok(boxes[`${REPO_SLUG}#5`].y < boxes[`${REPO_SLUG}#10`].y);
-  assert.ok(boxes[`${REPO_SLUG}#10`].y < boxes[`${REPO_SLUG}#12`].y);
-
-  assert.ok(harness.mockState.apiRequests.length > 0, "Expected mocked REST requests");
-  for (const req of harness.mockState.apiRequests) {
-    assert.ok(req.url.startsWith(`${API_ORIGIN}/repos/`), `Unexpected API URL: ${req.url}`);
-    assert.equal(req.authorization, "");
-  }
-
-  assertCleanRun(pageErrors);
+  assertValidDetailGraph(boxes, await readEdgeDescriptors(page));
+  assertValidCardBoxes(boxes, [5, 10, 12]);
+  assertAllRestRequests(harness.mockState.apiRequests, "");
+  assertCleanRun(harness, pageErrors);
   await page.close();
 });
 
-runE2eTest("issues list page renders graph, edges, and toggles isolated issues without extra requests", async () => {
-  const { page, pageErrors } = await openAndLoadGraph(
+runE2eTest("issues list page renders graph, edges, and toggles isolated issues without extra requests", async (harness) => {
+  const { page, pageErrors } = await openPanelAndWaitStatus(
+    harness,
     LIST_URL,
     "4 Issues im Filter · 2 im Graphen (0 Kontext) · 2 ohne Abhängigkeiten · 1 Kanten"
   );
@@ -132,13 +70,9 @@ runE2eTest("issues list page renders graph, edges, and toggles isolated issues w
     "Issue-Abhängigkeiten (Übersicht)"
   );
 
-  const edgeInfo = await readEdgeDescriptors(page);
-  assertValidEdges(edgeInfo, [`${REPO_SLUG}#20->${REPO_SLUG}#21`]);
-
   const boxes = await readCardBoxes(page);
-  assertValidCardBox(boxes[`${REPO_SLUG}#20`], "#20");
-  assertValidCardBox(boxes[`${REPO_SLUG}#21`], "#21");
-  assert.ok(boxes[`${REPO_SLUG}#20`].y < boxes[`${REPO_SLUG}#21`].y);
+  assertValidListGraph(boxes, await readEdgeDescriptors(page));
+  assertValidCardBoxes(boxes, [20, 21]);
 
   const toggle = shadowLocator(page, "#toggle-isolated");
   const isolatedSection = shadowLocator(page, "#isolated-section");
@@ -162,11 +96,11 @@ runE2eTest("issues list page renders graph, edges, and toggles isolated issues w
   assert.equal(await isolatedSection.isVisible(), false);
   assert.equal(await toggle.getAttribute("aria-pressed"), "false");
 
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
   await page.close();
 });
 
-runE2eTest("popup trims and persists token in real chrome.storage.local across reloads", async () => {
+runE2eTest("popup trims and persists token in real chrome.storage.local across reloads", async (harness) => {
   const { page, pageErrors } = await harness.openPopup();
   assert.equal(await page.locator("#extension-version").textContent(), `v${REPO_MANIFEST.version}`);
   assert.equal(await page.locator("#extension-version").getAttribute("title"), `Version ${REPO_MANIFEST.version}`);
@@ -190,27 +124,17 @@ runE2eTest("popup trims and persists token in real chrome.storage.local across r
   await waitForInputValue(page.locator("#token"), TEST_TOKEN);
   assert.equal(await page.locator("#check-rate-limit").isDisabled(), false);
 
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
   await page.close();
 });
 
-runE2eTest("saved token enables GraphQL batch mode, syncs rate limit to popup, and clears on remove", async () => {
-  const popup = await harness.openPopup();
-  await saveTokenInPopup(popup.page, TEST_TOKEN);
-
-  const detail = await openAndLoadGraph(DETAIL_URL, "Modus: GraphQL-Batch");
+runE2eTest("saved token enables GraphQL batch mode, syncs rate limit to popup, and clears on remove", async (harness) => {
+  const { popup, panel: detail } = await openAuthenticatedPanel(harness, DETAIL_URL, "Modus: GraphQL-Batch");
   await waitForText(shadowLocator(detail.page, "#status"), "3 Issues");
 
-  const edgeInfo = await readEdgeDescriptors(detail.page);
-  assertValidEdges(edgeInfo, [
-    `${REPO_SLUG}#10->${REPO_SLUG}#12`,
-    `${REPO_SLUG}#5->${REPO_SLUG}#10`
-  ]);
+  assertValidEdges(await readEdgeDescriptors(detail.page), [edgeKey(10, 12), edgeKey(5, 10)]);
   assert.ok(harness.mockState.apiRequests.length >= 2);
-  for (const req of harness.mockState.apiRequests) {
-    assert.equal(req.url, `${API_ORIGIN}/graphql`);
-    assert.equal(req.authorization, `Bearer ${TEST_TOKEN}`);
-  }
+  assertAllGraphqlWithToken(harness.mockState.apiRequests);
 
   await waitForText(popup.page.locator("#rate-limit-value"), "4990 / 5000 Punkte verfügbar");
   await waitForText(popup.page.locator("#rate-limit-meta"), "Letzte Kosten: 2");
@@ -224,17 +148,17 @@ runE2eTest("saved token enables GraphQL batch mode, syncs rate limit to popup, a
   const afterRemove = await harness.readStorage(["githubToken", "graphqlRateLimit"]);
   assert.deepEqual(afterRemove, {});
 
-  assertCleanRun([...popup.pageErrors, ...detail.pageErrors]);
+  assertCleanRun(harness, popup, detail);
   await closePages([detail.page, popup.page]);
 });
 
-runE2eTest("syncs theme mode, zooms canvas, and handles SPA navigation in Chromium", async () => {
-  const { page, pageErrors } = await openAndLoadGraph(DETAIL_URL, "3 Issues");
+runE2eTest("syncs theme mode, zooms canvas, and handles SPA navigation in Chromium", async (harness) => {
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, DETAIL_URL, "3 Issues");
   const panel = shadowLocator(page, "#panel");
   assert.equal(await panel.getAttribute("data-theme"), "light");
   await waitForBackgroundColor(panel, "rgb(255, 255, 255)");
 
-  await page.evaluate(() => document.documentElement.setAttribute("data-color-mode", "dark"));
+  await setColorMode(page, "dark");
   await waitForAttribute(panel, "data-theme", "dark");
   await waitForBackgroundColor(panel, "rgb(13, 17, 23)");
 
@@ -243,23 +167,17 @@ runE2eTest("syncs theme mode, zooms canvas, and handles SPA navigation in Chromi
   const transform = await shadowLocator(page, "#canvas").evaluate((el) => el.style.transform);
   assert.ok(transform.includes("scale(1.25)"), `Expected scale(1.25), got "${transform}"`);
 
-  await page.evaluate((nextPath) => {
-    history.pushState({}, "", nextPath);
-    document.dispatchEvent(new CustomEvent("turbo:load"));
-  }, `/${REPO_SLUG}/issues`);
+  await navigateSpa(page, `/${REPO_SLUG}/issues`);
   await waitForText(shadowLocator(page, "#heading-title"), "Issue-Abhängigkeiten (Übersicht)");
   await waitForText(shadowLocator(page, "#status"), "4 Issues im Filter");
 
-  await page.evaluate((nextPath) => {
-    history.pushState({}, "", nextPath);
-    document.dispatchEvent(new CustomEvent("turbo:load"));
-  }, `/${REPO_SLUG}/pulls`);
+  await navigateSpa(page, `/${REPO_SLUG}/pulls`);
   await waitForCondition(
     async () => (await page.locator(HOST_SELECTOR).count()) === 0,
     10000,
     () => `Expected ${HOST_SELECTOR} to be removed on non-issue route`
   );
 
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
   await page.close();
 });

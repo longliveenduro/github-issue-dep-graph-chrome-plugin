@@ -1,7 +1,6 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { before, after, beforeEach, test } = require("node:test");
 const {
   computeFitZoom,
   computeAnchoredScroll,
@@ -9,16 +8,23 @@ const {
   formatZoomPercent
 } = require("../../lib/graph-interaction");
 const {
-  REPO_OWNER,
-  REPO_NAME,
+  REPO_SLUG,
+  REPO_PREFIX,
   GITHUB_ORIGIN,
-  API_ORIGIN,
+  LIST_URL,
+  nodeId,
+  edgeKey,
   makeRestIssue,
   makeExternalRestIssue,
-  makeSummary
-} = require("./helpers/mock-github-routes");
+  makeSummary,
+  restDepEntries
+} = require("./helpers/e2e-fixtures");
 const {
   shadowLocator,
+  cardLocator,
+  edgeLocator,
+  setColorMode,
+  openPanelAndWaitStatus,
   waitForCondition,
   waitForText,
   waitForAttribute,
@@ -30,12 +36,16 @@ const {
   readEdgeStyle,
   readCardBoxes,
   readEdgeDescriptors,
-  launchExtensionHarness
+  createE2eSuite
 } = require("./helpers/extension-harness");
+const {
+  assertCleanRun,
+  assertValidCardBoxes,
+  assertValidEdges,
+  assertVerticalOrder,
+  assertAllRestRequests
+} = require("./helpers/e2e-assertions");
 
-const REPO_SLUG = `${REPO_OWNER}/${REPO_NAME}`;
-const REPO_PREFIX = `/repos/${REPO_SLUG}`;
-const LIST_URL = `${GITHUB_ORIGIN}/${REPO_SLUG}/issues`;
 const EXT_OWNER = "external-org";
 const EXT_REPO = "shared-lib";
 const EXT_ID = `${EXT_OWNER}/${EXT_REPO}#77`;
@@ -63,39 +73,7 @@ const CONTEXT_STATUS = "2 Issues im Filter · 4 im Graphen (2 Kontext) · 0 ohne
 const CYCLE_STATUS = "5 Issues im Filter · 5 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 4 Kanten";
 const DARK_HIGHLIGHT_STATUS = "5 Issues im Filter · 5 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 5 Kanten";
 
-let harness;
-
-function runE2eTest(title, fn) {
-  test(title, (t) => harness.runWithArtifacts(t.name, fn));
-}
-
-function assertCleanRun(pageErrors) {
-  assert.deepEqual(harness.mockState.unexpectedRequests, []);
-  assert.deepEqual(pageErrors, []);
-}
-
-function nodeId(number) {
-  return `${REPO_SLUG}#${number}`;
-}
-
-function edgeKey(fromNumber, toNumber) {
-  return `${nodeId(fromNumber)}->${nodeId(toNumber)}`;
-}
-
-function cardLocator(page, id) {
-  return shadowLocator(page, `#canvas a.node[data-node-id="${id}"]`);
-}
-
-function edgeLocator(page, key) {
-  return shadowLocator(page, `svg.edges path.edge[data-edge-key="${key}"]`);
-}
-
-function depEntries(number, blockedBy, blocking) {
-  return [
-    [`${REPO_PREFIX}/issues/${number}/dependencies/blocked_by`, blockedBy],
-    [`${REPO_PREFIX}/issues/${number}/dependencies/blocking`, blocking]
-  ];
-}
+const { runE2eTest } = createE2eSuite();
 
 function buildHighlightFixtures() {
   const i101 = makeRestIssue(101, "Chain Step 1", makeSummary(0, 1));
@@ -107,13 +85,17 @@ function buildHighlightFixtures() {
   const i107 = makeRestIssue(107, "Isolated Node", makeSummary(0, 0));
   return [
     [`${REPO_PREFIX}/issues`, [i101, i102, i103, i104, i105, i106, i107]],
-    ...depEntries(101, [], [i102]),
-    ...depEntries(102, [i101], [i103]),
-    ...depEntries(103, [i102], [i104]),
-    ...depEntries(104, [i103], []),
-    ...depEntries(105, [], [i106]),
-    ...depEntries(106, [i105], [])
+    ...restDepEntries(101, [], [i102]),
+    ...restDepEntries(102, [i101], [i103]),
+    ...restDepEntries(103, [i102], [i104]),
+    ...restDepEntries(104, [i103], []),
+    ...restDepEntries(105, [], [i106]),
+    ...restDepEntries(106, [i105], [])
   ];
+}
+
+function outgoingForBranch(child, nextNode) {
+  return child.number === 204 ? [nextNode] : [];
 }
 
 function buildLargeGraphFixtures() {
@@ -127,14 +109,13 @@ function buildLargeGraphFixtures() {
   const i210 = makeRestIssue(210, "Layer 5", makeSummary(1, 0));
   const entries = [
     [`${REPO_PREFIX}/issues`, [root, ...children, i208, i209, i210]],
-    ...depEntries(201, [], children),
-    ...depEntries(208, [c204], [i209]),
-    ...depEntries(209, [i208], [i210]),
-    ...depEntries(210, [i209], [])
+    ...restDepEntries(201, [], children),
+    ...restDepEntries(208, [c204], [i209]),
+    ...restDepEntries(209, [i208], [i210]),
+    ...restDepEntries(210, [i209], [])
   ];
   for (const child of children) {
-    const outgoing = child.number === 204 ? [i208] : [];
-    entries.push(...depEntries(child.number, [root], outgoing));
+    entries.push(...restDepEntries(child.number, [root], outgoingForBranch(child, i208)));
   }
   return entries;
 }
@@ -146,8 +127,8 @@ function buildContextFixtures() {
   const i31 = makeRestIssue(31, "Filtered Dependent", makeSummary(1, 0));
   return [
     [`${REPO_PREFIX}/issues`, [i30, i31]],
-    ...depEntries(30, [closedBlocker], [i31, extTarget]),
-    ...depEntries(31, [i30], [])
+    ...restDepEntries(30, [closedBlocker], [i31, extTarget]),
+    ...restDepEntries(31, [i30], [])
   ];
 }
 
@@ -159,11 +140,11 @@ function buildCycleFixtures() {
   const i305 = makeRestIssue(305, "Unrelated B", makeSummary(1, 0));
   return [
     [`${REPO_PREFIX}/issues`, [i301, i302, i303, i304, i305]],
-    ...depEntries(301, [i303], [i302]),
-    ...depEntries(302, [i301], [i303]),
-    ...depEntries(303, [i302], [i301]),
-    ...depEntries(304, [], [i305]),
-    ...depEntries(305, [i304], [])
+    ...restDepEntries(301, [i303], [i302]),
+    ...restDepEntries(302, [i301], [i303]),
+    ...restDepEntries(303, [i302], [i301]),
+    ...restDepEntries(304, [], [i305]),
+    ...restDepEntries(305, [i304], [])
   ];
 }
 
@@ -175,21 +156,12 @@ function buildDarkThemeHighlightFixtures() {
   const i404 = makeRestIssue(404, "Dark Dependent", makeSummary(1, 0));
   return [
     [`${REPO_PREFIX}/issues`, [i400, i401, i402, i403, i404]],
-    ...depEntries(400, [], [i401]),
-    ...depEntries(401, [i400, i403], [i402, i404]),
-    ...depEntries(402, [i401], [i403]),
-    ...depEntries(403, [i402], [i401]),
-    ...depEntries(404, [i401], [])
+    ...restDepEntries(400, [], [i401]),
+    ...restDepEntries(401, [i400, i403], [i402, i404]),
+    ...restDepEntries(402, [i401], [i403]),
+    ...restDepEntries(403, [i402], [i401]),
+    ...restDepEntries(404, [i401], [])
   ];
-}
-
-async function openListAndWaitStatus(expectedSubstring) {
-  const { page, pageErrors } = await harness.openPage(LIST_URL);
-  await shadowLocator(page, "#launcher").waitFor({ state: "visible", timeout: 10000 });
-  await shadowLocator(page, "#launcher").click();
-  await shadowLocator(page, "#panel").waitFor({ state: "visible", timeout: 10000 });
-  await waitForText(shadowLocator(page, "#status"), expectedSubstring);
-  return { page, pageErrors };
 }
 
 function hasAnyHighlightClass(classes) {
@@ -219,40 +191,42 @@ async function assertEdgeHighlight(page, from, to, cls, marker, opacity, stroke)
   }
 }
 
-async function assertHighlightCleared(page) {
-  await waitForComputedStyle(cardLocator(page, nodeId(105)), "opacity", "1");
-  await waitForComputedStyle(edgeLocator(page, edgeKey(105, 106)), "opacity", "1");
-  const canvas = await readCanvasMetrics(page);
-  assert.equal(canvas.isHighlighting, false);
-  for (const num of [101, 102, 103, 104, 105, 106]) {
+async function assertClearedNodes(page, nodeNumbers) {
+  for (const num of nodeNumbers) {
     const details = await readCardDetails(page, nodeId(num));
     assert.equal(hasAnyHighlightClass(details.classes), false, `Stale highlight on #${num}`);
   }
-  for (const [from, to] of [[101, 102], [102, 103], [103, 104], [105, 106]]) {
+}
+
+async function assertClearedEdges(page, edgePairs) {
+  for (const [from, to] of edgePairs) {
     const style = await readEdgeStyle(page, edgeKey(from, to));
     assert.equal(hasAnyHighlightClass(style.classes), false, `Stale highlight on edge #${from}->#${to}`);
     assert.equal(style.markerEnd, ARROW_DEFAULT);
   }
+}
+
+async function assertClearedNodesAndEdges(page, nodeNumbers, edgePairs) {
+  const canvas = await readCanvasMetrics(page);
+  assert.equal(canvas.isHighlighting, false);
+  await assertClearedNodes(page, nodeNumbers);
+  await assertClearedEdges(page, edgePairs);
+}
+
+async function assertHighlightCleared(page) {
+  await waitForComputedStyle(cardLocator(page, nodeId(105)), "opacity", "1");
+  await waitForComputedStyle(edgeLocator(page, edgeKey(105, 106)), "opacity", "1");
+  await assertClearedNodesAndEdges(
+    page,
+    [101, 102, 103, 104, 105, 106],
+    [[101, 102], [102, 103], [103, 104], [105, 106]]
+  );
 }
 
 async function assertMarkerFills(page, colors) {
   await waitForComputedStyle(shadowLocator(page, "#gh-dep-arrow-in path"), "fill", colors.in);
   await waitForComputedStyle(shadowLocator(page, "#gh-dep-arrow-out path"), "fill", colors.out);
   await waitForComputedStyle(shadowLocator(page, "#gh-dep-arrow-both path"), "fill", colors.both);
-}
-
-async function assertClearedNodesAndEdges(page, nodeNumbers, edgePairs) {
-  const canvas = await readCanvasMetrics(page);
-  assert.equal(canvas.isHighlighting, false);
-  for (const num of nodeNumbers) {
-    const details = await readCardDetails(page, nodeId(num));
-    assert.equal(hasAnyHighlightClass(details.classes), false, `Stale highlight on #${num}`);
-  }
-  for (const [from, to] of edgePairs) {
-    const style = await readEdgeStyle(page, edgeKey(from, to));
-    assert.equal(hasAnyHighlightClass(style.classes), false, `Stale highlight on edge #${from}->#${to}`);
-    assert.equal(style.markerEnd, ARROW_DEFAULT);
-  }
 }
 
 async function wheelWithModifier(page, modifier, x, y, deltaY) {
@@ -361,8 +335,10 @@ async function assertAllCardsInsideViewport(page, vpBox) {
 }
 
 function assertPointInsideBox(label, x, y, box) {
-  assert.ok(x > box.x && x < box.x + box.width, `${label} x=${x} outside viewport`);
-  assert.ok(y > box.y && y < box.y + box.height, `${label} y=${y} outside viewport`);
+  assert.ok(x > box.x, `${label} x=${x} <= viewport left ${box.x}`);
+  assert.ok(x < box.x + box.width, `${label} x=${x} >= viewport right`);
+  assert.ok(y > box.y, `${label} y=${y} <= viewport top ${box.y}`);
+  assert.ok(y < box.y + box.height, `${label} y=${y} >= viewport bottom`);
 }
 
 async function waitForStableUrl(page, expectedUrl) {
@@ -393,12 +369,6 @@ async function assertSolidFilteredCard(page, id) {
   assert.equal(details.badgeText, "");
 }
 
-function assertValidBoxDimensions(box, label) {
-  assert.ok(box, `Expected box for ${label}`);
-  assert.ok(box.width >= 180, `Expected ${label} width >= 180, got ${box.width}`);
-  assert.ok(box.height >= 90, `Expected ${label} height >= 90, got ${box.height}`);
-}
-
 async function performDragCheck(page, startX, startY, vpBox) {
   const endX = startX - 140;
   const endY = startY - 90;
@@ -424,21 +394,9 @@ async function performDragCheck(page, startX, startY, vpBox) {
   assert.ok(afterDrag.scrollTop >= 70);
 }
 
-before(async () => {
-  harness = await launchExtensionHarness();
-});
-
-after(async () => {
-  if (harness) await harness.close();
-});
-
-beforeEach(async () => {
-  await harness.resetState();
-});
-
-runE2eTest("highlights transitive incoming/outgoing paths on hover and focus with computed styles and clears on Escape", async () => {
+runE2eTest("highlights transitive incoming/outgoing paths on hover and focus with computed styles and clears on Escape", async (harness) => {
   harness.mock.setRestFixtures(buildHighlightFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(HIGHLIGHT_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, HIGHLIGHT_STATUS);
 
   await shadowLocator(page, "#toggle-isolated").click();
   await shadowLocator(page, "#isolated-section").waitFor({ state: "visible", timeout: 10000 });
@@ -460,14 +418,14 @@ runE2eTest("highlights transitive incoming/outgoing paths on hover and focus wit
   await assertHighlightCleared(page);
   const activeElement = await shadowLocator(page, "#panel").evaluate((el) => el.getRootNode().activeElement);
   assert.equal(activeElement, null);
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
 });
 
-runE2eTest("supports real drag-panning with click suppression (> 5 px) while keeping short clicks active", async () => {
+runE2eTest("supports real drag-panning with click suppression (> 5 px) while keeping short clicks active", async (harness) => {
   const targetPath = `/${REPO_SLUG}/issues/204`;
   harness.mock.addHtmlPath(targetPath);
   harness.mock.setRestFixtures(buildLargeGraphFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(LARGE_GRAPH_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, LARGE_GRAPH_STATUS);
 
   const initialVp = await readViewportMetrics(page);
   assert.equal(initialVp.pannable, true);
@@ -493,12 +451,12 @@ runE2eTest("supports real drag-panning with click suppression (> 5 px) while kee
   await page.mouse.move(cx + 2, cy + 2, { steps: 2 });
   await Promise.all([page.waitForURL(`${GITHUB_ORIGIN}${targetPath}`), page.mouse.up()]);
   assert.equal(page.url(), `${GITHUB_ORIGIN}${targetPath}`);
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
 });
 
-runE2eTest("fits large graphs into the real Chromium viewport and caps small graphs at 100%", async () => {
+runE2eTest("fits large graphs into the real Chromium viewport and caps small graphs at 100%", async (harness) => {
   harness.mock.setRestFixtures(buildLargeGraphFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(LARGE_GRAPH_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, LARGE_GRAPH_STATUS);
 
   const beforeFitVp = await readViewportMetrics(page);
   const beforeFitCanvas = await readCanvasMetrics(page);
@@ -517,7 +475,8 @@ runE2eTest("fits large graphs into the real Chromium viewport and caps small gra
     beforeFitVp.clientWidth,
     beforeFitVp.clientHeight
   );
-  assert.ok(expectedScale < 1 && expectedScale >= 0.25, `Unexpected fit scale: ${expectedScale}`);
+  assert.ok(expectedScale < 1, `Expected fit scale < 1, got ${expectedScale}`);
+  assert.ok(expectedScale >= 0.25, `Expected fit scale >= 0.25, got ${expectedScale}`);
 
   await shadowLocator(page, "#zoom-fit").click();
   await waitForText(shadowLocator(page, "#zoom-reset"), `${Math.round(expectedScale * 100)}%`);
@@ -546,40 +505,26 @@ runE2eTest("fits large graphs into the real Chromium viewport and caps small gra
   await waitForText(shadowLocator(page, "#zoom-reset"), "100%");
   assert.equal((await readCanvasMetrics(page)).computedTransform, "matrix(1, 0, 0, 1, 0, 0)");
   await assertAllCardsInsideViewport(page, (await readViewportMetrics(page)).box);
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
 });
 
-function assertValidEdgeDescriptors(edgeInfo, expectedKeys) {
-  assert.ok(edgeInfo.svgBox);
-  assert.ok(edgeInfo.svgBox.width > 0);
-  assert.ok(edgeInfo.svgBox.height > 0);
-  const actualKeys = edgeInfo.edges.map((edge) => edge.key).sort();
-  assert.deepEqual(actualKeys, expectedKeys);
-  for (const edge of edgeInfo.edges) {
-    assert.ok(edge.d && edge.d.startsWith("M "), `Invalid path data for ${edge.key}: ${edge.d}`);
-  }
-}
-
-runE2eTest("renders dashed Kontext and Extern neighbor cards with badges, states, links, and connected SVG edges", async () => {
+runE2eTest("renders dashed Kontext and Extern neighbor cards with badges, states, links, and connected SVG edges", async (harness) => {
   harness.mock.setRestFixtures(buildContextFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(CONTEXT_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, CONTEXT_STATUS);
 
   const legendText = await shadowLocator(page, "#legend-text").textContent();
   assert.ok(legendText.includes("gestrichelte Karten sind Kontext-/externe Issues"));
 
-  assertValidEdgeDescriptors(await readEdgeDescriptors(page), [
-    `${nodeId(29)}->${nodeId(30)}`,
-    `${nodeId(30)}->${nodeId(31)}`,
-    `${nodeId(30)}->${EXT_ID}`
+  assertValidEdges(await readEdgeDescriptors(page), [
+    edgeKey(29, 30),
+    edgeKey(30, 31),
+    edgeKey(30, EXT_ID)
   ]);
 
   const boxes = await readCardBoxes(page);
-  for (const id of [nodeId(29), nodeId(30), nodeId(31), EXT_ID]) {
-    assertValidBoxDimensions(boxes[id], id);
-  }
-  assert.ok(boxes[nodeId(29)].y < boxes[nodeId(30)].y);
-  assert.ok(boxes[nodeId(30)].y < boxes[nodeId(31)].y);
-  assert.ok(boxes[nodeId(30)].y < boxes[EXT_ID].y);
+  assertValidCardBoxes(boxes, [29, 30, 31, EXT_ID]);
+  assertVerticalOrder(boxes, [29, 30, 31]);
+  assertVerticalOrder(boxes, [30, EXT_ID]);
 
   await assertDashedNeighborCard(
     page, nodeId(29), "Kontext", "closed", "Geschlossen", `${GITHUB_ORIGIN}/${REPO_SLUG}/issues/29`
@@ -589,13 +534,13 @@ runE2eTest("renders dashed Kontext and Extern neighbor cards with badges, states
   );
   await assertSolidFilteredCard(page, nodeId(30));
   await assertSolidFilteredCard(page, nodeId(31));
-  assert.ok(harness.mockState.apiRequests.every((req) => req.url.startsWith(`${API_ORIGIN}/repos/`)));
-  assertCleanRun(pageErrors);
+  assertAllRestRequests(harness.mockState.apiRequests);
+  assertCleanRun(harness, pageErrors);
 });
 
-runE2eTest("scrolls on plain wheel without zooming and anchors Ctrl/Cmd+wheel zoom to the cursor point", async () => {
+runE2eTest("scrolls on plain wheel without zooming and anchors Ctrl/Cmd+wheel zoom to the cursor point", async (harness) => {
   harness.mock.setRestFixtures(buildLargeGraphFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(LARGE_GRAPH_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, LARGE_GRAPH_STATUS);
 
   const initialVp = await readViewportMetrics(page);
   assert.equal(await shadowLocator(page, "#zoom-reset").textContent(), "100%");
@@ -666,12 +611,12 @@ runE2eTest("scrolls on plain wheel without zooming and anchors Ctrl/Cmd+wheel zo
   assert.ok(afterOutVp.scrollLeft < afterInVp.scrollLeft);
   assert.ok(afterOutVp.scrollTop < afterInVp.scrollTop);
   assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
 });
 
-runE2eTest("highlights 3-cycle members and cycle edge with hl-both, #gh-dep-arrow-both, and --hl-both on hover and focus", async () => {
+runE2eTest("highlights 3-cycle members and cycle edge with hl-both, #gh-dep-arrow-both, and --hl-both on hover and focus", async (harness) => {
   harness.mock.setRestFixtures(buildCycleFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(CYCLE_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, CYCLE_STATUS);
   const cycleNodes = [301, 302, 303, 304, 305];
   const cycleEdges = [[301, 302], [302, 303], [303, 301], [304, 305]];
 
@@ -694,12 +639,12 @@ runE2eTest("highlights 3-cycle members and cycle edge with hl-both, #gh-dep-arro
   await assertClearedNodesAndEdges(page, cycleNodes, cycleEdges);
   const activeElement = await shadowLocator(page, "#panel").evaluate((el) => el.getRootNode().activeElement);
   assert.equal(activeElement, null);
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
 });
 
-runE2eTest("updates active, incoming, outgoing, and cycle highlight colors after switching to dark theme", async () => {
+runE2eTest("updates active, incoming, outgoing, and cycle highlight colors after switching to dark theme", async (harness) => {
   harness.mock.setRestFixtures(buildDarkThemeHighlightFixtures());
-  const { page, pageErrors } = await openListAndWaitStatus(DARK_HIGHLIGHT_STATUS);
+  const { page, pageErrors } = await openPanelAndWaitStatus(harness, LIST_URL, DARK_HIGHLIGHT_STATUS);
   const panel = shadowLocator(page, "#panel");
   const darkNodes = [400, 401, 402, 403, 404];
   const darkEdges = [[400, 401], [401, 402], [402, 403], [403, 401], [401, 404]];
@@ -708,7 +653,7 @@ runE2eTest("updates active, incoming, outgoing, and cycle highlight colors after
   await cardLocator(page, nodeId(401)).focus();
   await assertThemeHighlightState(page, LIGHT_COLORS);
 
-  await page.evaluate(() => document.documentElement.setAttribute("data-color-mode", "dark"));
+  await setColorMode(page, "dark");
   await waitForAttribute(panel, "data-theme", "dark");
   await waitForBackgroundColor(panel, DARK_BG);
   await assertThemeHighlightState(page, DARK_COLORS);
@@ -720,5 +665,5 @@ runE2eTest("updates active, incoming, outgoing, and cycle highlight colors after
     () => "Expected Escape to clear active highlight on #401"
   );
   await assertClearedNodesAndEdges(page, darkNodes, darkEdges);
-  assertCleanRun(pageErrors);
+  assertCleanRun(harness, pageErrors);
 });
