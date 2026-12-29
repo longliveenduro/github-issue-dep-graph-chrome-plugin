@@ -126,7 +126,7 @@ export default [
   {
     files: ["tests/e2e/**/*.js"],
     rules: {
-      complexity: ["error", { max: 5 }],
+      complexity: ["error", { max: 4 }],
       "max-depth": ["error", 1]
     },
     languageOptions: {
@@ -145,7 +145,7 @@ export default [
   {
     files: ["tests/e2e/helpers/**/*.js"],
     rules: {
-      complexity: ["error", { max: 5 }],
+      complexity: ["error", { max: 4 }],
       "max-depth": ["error", 1],
       "max-nested-callbacks": ["error", 1]
     }

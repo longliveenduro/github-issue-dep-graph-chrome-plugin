@@ -39,10 +39,14 @@ function shadowLocator(page, selector) {
   return page.locator(`${HOST_SELECTOR} ${selector}`);
 }
 
+function shouldKeepWaiting(result, deadline) {
+  return !result && Date.now() < deadline;
+}
+
 async function waitForCondition(checkFn, timeoutMs, describeFailure) {
   const deadline = Date.now() + (timeoutMs || 10000);
   let result = await checkFn();
-  while (!result && Date.now() < deadline) {
+  while (shouldKeepWaiting(result, deadline)) {
     await delay(50);
     result = await checkFn();
   }

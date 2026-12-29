@@ -234,8 +234,12 @@ function formatConsoleLine(prefix, msg) {
   return `  ${prefix}${msg.type}: ${msg.text}`;
 }
 
+function isTraceEnabled(trace) {
+  return Boolean(trace && trace.enabled);
+}
+
 function formatTraceLine(trace) {
-  if (!trace || !trace.enabled) return "Trace: disabled";
+  if (!isTraceEnabled(trace)) return "Trace: disabled";
   if (trace.file) return `Trace: ${trace.file}`;
   return `Trace: none (${trace.error || "unavailable"})`;
 }

@@ -51,8 +51,9 @@ function makeGqlSummary(blockedBy, blocking) {
   };
 }
 
-function makeGqlIssue(id, number, title, summary) {
+function makeGqlIssue(id, number, title, summary, overrides) {
   const issue = {
+    __typename: "Issue",
     id,
     number,
     title,
@@ -64,12 +65,12 @@ function makeGqlIssue(id, number, title, summary) {
     }
   };
   if (summary) issue.issueDependenciesSummary = summary;
-  return issue;
+  return overrides ? Object.assign(issue, overrides) : issue;
 }
 
-function makeConnection(nodes) {
+function makeConnection(nodes, pageInfo) {
   return {
-    pageInfo: { hasNextPage: false, endCursor: null },
+    pageInfo: pageInfo || { hasNextPage: false, endCursor: null },
     nodes
   };
 }
@@ -178,6 +179,17 @@ function resolveGraphqlErrorHeaders(options) {
   return {};
 }
 
+function makeGraphqlSuccessResponse(data, options) {
+  const opts = Object.assign({ remaining: 4990, limit: 5000, cost: 1 }, options);
+  const { resetAt, resetHeader } = futureResetWindow();
+  const rateLimit = { cost: opts.cost, remaining: opts.remaining, limit: opts.limit, resetAt };
+  return {
+    status: 200,
+    body: { data: Object.assign({ rateLimit }, data) },
+    headers: rateLimitHeaders(opts.remaining, resetHeader, opts.limit)
+  };
+}
+
 function makeGraphqlErrorResponse(message, options) {
   const type = (options && options.type) || "SERVICE_UNAVAILABLE";
   return {
@@ -276,15 +288,141 @@ function resolveDefaultRestPayload(parsed) {
   return REST_GET_FIXTURES.has(parsed.pathname) ? REST_GET_FIXTURES.get(parsed.pathname) : undefined;
 }
 
-function recordApiRequest(state, request, operationName, status) {
+function numericOrDefault(value, fallback) {
+  return typeof value === "number" ? value : fallback;
+}
+
+function parsePositiveIndex(raw) {
+  if (!/^\d+$/.test(String(raw || ""))) return -1;
+  return Number.parseInt(raw, 10);
+}
+
+function readPageNumber(parsed) {
+  const raw = parsed.searchParams.get("page") || "1";
+  const value = Number.parseInt(raw, 10);
+  return Number.isInteger(value) && value >= 1 ? value : 1;
+}
+
+function resolveCursorIndex(after, cursorPrefix) {
+  if (!after) return 0;
+  const prefix = `${cursorPrefix || "cursor"}-`;
+  return after.startsWith(prefix) ? parsePositiveIndex(after.slice(prefix.length)) : -1;
+}
+
+function countNestedItems(pages) {
+  let total = 0;
+  for (const page of pages) total += page.length;
+  return total;
+}
+
+function hasQueryMismatch(expectedQuery, actualQuery) {
+  return Boolean(expectedQuery) && actualQuery !== expectedQuery;
+}
+
+function isOutOfBounds(index, length) {
+  return index < 0 || index >= length;
+}
+
+function buildLinkHeader(parsed, nextPage) {
+  const nextUrl = new URL(parsed.toString());
+  nextUrl.searchParams.set("page", String(nextPage));
+  return { Link: `<${nextUrl.toString()}>; rel="next"` };
+}
+
+function resolvePageHeaders(parsed, pageNum, totalPages, hasMoreAfterLastPage) {
+  const hasNext = pageNum < totalPages || Boolean(hasMoreAfterLastPage);
+  return hasNext ? buildLinkHeader(parsed, pageNum + 1) : {};
+}
+
+function createRestPagesHandler(pages, options) {
+  const opts = options || {};
+  return ({ parsed }) => {
+    const pageNum = readPageNumber(parsed);
+    if (isOutOfBounds(pageNum - 1, pages.length)) return { unexpected: true };
+    const headers = resolvePageHeaders(parsed, pageNum, pages.length, opts.hasMoreAfterLastPage);
+    return { status: 200, body: pages[pageNum - 1], headers };
+  };
+}
+
+function createRestSearchHandler(pages, options) {
+  const opts = options || {};
+  const totalCount = numericOrDefault(opts.totalCount, countNestedItems(pages));
+  const incompleteResults = Boolean(opts.incompleteResults);
+  return ({ parsed }) => {
+    if (hasQueryMismatch(opts.expectedQuery, parsed.searchParams.get("q"))) return { unexpected: true };
+    const pageNum = readPageNumber(parsed);
+    if (isOutOfBounds(pageNum - 1, pages.length)) return { unexpected: true };
+    const headers = resolvePageHeaders(parsed, pageNum, pages.length, opts.hasMoreAfterLastPage);
+    const body = { total_count: totalCount, incomplete_results: incompleteResults, items: pages[pageNum - 1] };
+    return { status: 200, body, headers };
+  };
+}
+
+function buildPagedConnection(pages, pageIndex, opts) {
+  const hasNextPage = pageIndex + 1 < pages.length || Boolean(opts.hasMoreAfterLastPage);
+  const prefix = opts.cursorPrefix || "cursor";
+  const endCursor = hasNextPage ? `${prefix}-${pageIndex + 1}` : null;
+  return makeConnection(pages[pageIndex], { hasNextPage, endCursor });
+}
+
+function resolvePagedRequestIndex(variables, pageCount, opts) {
+  const vars = variables || {};
+  if (hasQueryMismatch(opts.expectedQuery, vars.searchQuery)) return -1;
+  const pageIndex = resolveCursorIndex(vars.after, opts.cursorPrefix);
+  return isOutOfBounds(pageIndex, pageCount) ? -1 : pageIndex;
+}
+
+function createGraphqlPagedHandler(pages, options, wrapPayload) {
+  const opts = options || {};
+  const totalCount = numericOrDefault(opts.totalCount, countNestedItems(pages));
+  const remainingStart = numericOrDefault(opts.remainingStart, 4995);
+  const limit = numericOrDefault(opts.limit, 5000);
+  return ({ variables }) => {
+    const pageIndex = resolvePagedRequestIndex(variables, pages.length, opts);
+    if (pageIndex < 0) return { unexpected: true };
+    const connection = buildPagedConnection(pages, pageIndex, opts);
+    const remaining = Math.max(0, remainingStart - pageIndex);
+    return makeGraphqlSuccessResponse(wrapPayload(connection, totalCount), { remaining, limit, cost: 1 });
+  };
+}
+
+function wrapRepoIssuesPayload(connection, totalCount) {
+  return { repository: { issues: Object.assign({ totalCount }, connection) } };
+}
+
+function wrapSearchIssuesPayload(connection, issueCount) {
+  return { search: Object.assign({ issueCount }, connection) };
+}
+
+function selectBatchNodes(byId, variables) {
+  const ids = Array.isArray(variables && variables.ids) ? variables.ids : [];
+  return ids.map((id) => byId.get(id)).filter(Boolean);
+}
+
+function createGraphqlBatchHandler(entries, options) {
+  const opts = options || {};
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  return ({ variables }) => makeGraphqlSuccessResponse({ nodes: selectBatchNodes(byId, variables) }, opts);
+}
+
+function recordApiRequest(state, request, meta) {
   const headers = request.headers();
+  const info = Object.assign({ operationName: "", status: 200, variables: null }, meta);
   state.apiRequests.push({
     method: request.method(),
     url: request.url(),
     authorization: headers.authorization || "",
-    operationName: operationName || "",
-    status: status || 200
+    operationName: info.operationName,
+    status: info.status,
+    variables: info.variables
   });
+}
+
+function fulfillOrUnexpected(state, route, request, meta, override) {
+  if (override.unexpected) return handleUnexpected(state, route);
+  const status = override.status || 200;
+  recordApiRequest(state, request, Object.assign({}, meta, { status }));
+  return fulfillOverride(route, override);
 }
 
 function handleUnexpected(state, route) {
@@ -317,13 +455,10 @@ function handleRestRequest(state, config, route, parsed) {
   if (request.method() !== "GET") return handleUnexpected(state, route);
   const spec = resolveOverride(config.restByPath, parsed.pathname, config.restDefault);
   const override = materializeOverride(spec, { request, parsed });
-  if (override) {
-    recordApiRequest(state, request, "", override.status || 200);
-    return fulfillOverride(route, override);
-  }
+  if (override) return fulfillOrUnexpected(state, route, request, {}, override);
   const payload = resolveDefaultRestPayload(parsed);
   if (payload === undefined) return handleUnexpected(state, route);
-  recordApiRequest(state, request, "", 200);
+  recordApiRequest(state, request, {});
   return jsonResponse(route, 200, payload);
 }
 
@@ -335,12 +470,11 @@ function handleGraphqlRequest(state, config, route) {
   const spec = resolveOverride(config.graphqlByOperation, operationName, config.graphqlDefault);
   const override = materializeOverride(spec, { request, operationName, variables: body.variables });
   if (override) {
-    recordApiRequest(state, request, operationName, override.status || 200);
-    return fulfillOverride(route, override);
+    return fulfillOrUnexpected(state, route, request, { operationName, variables: body.variables }, override);
   }
   const result = buildGraphqlResponse(operationName, body.variables);
   if (!result) return handleUnexpected(state, route);
-  recordApiRequest(state, request, operationName, 200);
+  recordApiRequest(state, request, { operationName, variables: body.variables });
   return jsonResponse(route, 200, result.payload, result.headers);
 }
 
@@ -374,6 +508,30 @@ function createMockGithubRoutes() {
     for (const [pathname, body] of entries) {
       config.restByPath.set(pathname, { status: 200, body });
     }
+  }
+
+  function setRestPages(pathname, pages, options) {
+    config.restByPath.set(pathname, createRestPagesHandler(pages, options));
+  }
+
+  function setRestSearchPages(pages, options) {
+    config.restByPath.set("/search/issues", createRestSearchHandler(pages, options));
+  }
+
+  function setGraphqlOperation(operationName, spec) {
+    config.graphqlByOperation.set(operationName, spec);
+  }
+
+  function setGraphqlRepoIssuePages(pages, options) {
+    config.graphqlByOperation.set("RepoIssuesPage", createGraphqlPagedHandler(pages, options, wrapRepoIssuesPayload));
+  }
+
+  function setGraphqlSearchPages(pages, options) {
+    config.graphqlByOperation.set("SearchIssuesPage", createGraphqlPagedHandler(pages, options, wrapSearchIssuesPayload));
+  }
+
+  function setGraphqlBatchNodes(entries, options) {
+    config.graphqlByOperation.set("BatchIssueDependencies", createGraphqlBatchHandler(entries, options));
   }
 
   function setGraphqlError(spec, operationName) {
@@ -419,8 +577,14 @@ function createMockGithubRoutes() {
     reset,
     clearOverrides,
     setGraphqlError,
+    setGraphqlOperation,
+    setGraphqlRepoIssuePages,
+    setGraphqlSearchPages,
+    setGraphqlBatchNodes,
     setRestError,
     setRestFixtures,
+    setRestPages,
+    setRestSearchPages,
     addHtmlPath
   };
 }
@@ -433,8 +597,12 @@ module.exports = {
   makeRestIssue,
   makeExternalRestIssue,
   makeSummary,
+  makeGqlIssue,
+  makeGqlSummary,
+  makeConnection,
   makeHttpErrorResponse,
   makeRateLimitExhaustedResponse,
+  makeGraphqlSuccessResponse,
   makeGraphqlErrorResponse,
   createMockGithubRoutes
 };
