@@ -7,7 +7,9 @@ const {
   GITHUB_ORIGIN,
   API_ORIGIN,
   LIST_URL,
+  TEST_TOKEN,
   TRUNCATED_SUFFIX,
+  nodeId,
   edgeKey,
   makeRestIssue,
   makeRestPullRequest,
@@ -19,11 +21,17 @@ const {
   buildGqlChainFixtures
 } = require("./helpers/e2e-fixtures");
 const {
+  makeHttpErrorResponse,
+  makeGraphqlErrorResponse
+} = require("./helpers/mock-github-routes");
+const {
   shadowLocator,
   navigateSpa,
+  closePages,
   openPanelAndWaitStatus,
   openAuthenticatedPanel,
   waitForText,
+  waitForAttribute,
   readCardBoxes,
   readEdgeDescriptors,
   createE2eSuite
@@ -34,7 +42,9 @@ const {
   assertNonContextCards,
   assertVerticalOrder,
   assertNoTruncation,
-  assertAllGraphqlWithToken
+  assertErrorStatus,
+  assertAllGraphqlWithToken,
+  assertAllRestRequests
 } = require("./helpers/e2e-assertions");
 
 const BUG_PATH = `/${REPO_SLUG}/issues?q=is%3Aopen+label%3Abug`;
@@ -45,6 +55,23 @@ const PRIORITY_API_QUERY = `repo:${REPO_SLUG} is:issue is:open label:priority`;
 const BUG_META = `${REPO_SLUG} · Filter: is:open label:bug`;
 const PRIORITY_META = `${REPO_SLUG} · Filter: is:open label:priority`;
 const DEFAULT_META = `${REPO_SLUG} · Standardfilter: Offene Issues`;
+const ERROR_422_TEXT =
+  "Die Suchanfrage konnte von der GitHub-API nicht verarbeitet werden (422). Bitte den Filter prüfen.";
+const INVALID_SYNTAX_PATH = `/${REPO_SLUG}/issues?q=is%3Aopen+invalid%3Asyntax`;
+const INVALID_SYNTAX_URL = `${GITHUB_ORIGIN}${INVALID_SYNTAX_PATH}`;
+const INVALID_SYNTAX_API_QUERY = `repo:${REPO_SLUG} is:issue is:open invalid:syntax`;
+const INVALID_SYNTAX_META = `${REPO_SLUG} · Filter: is:open invalid:syntax`;
+const OR_SORT_PATH = `/${REPO_SLUG}/issues?q=sort%3Aupdated-desc+label%3Abug+OR+label%3Afeat`;
+const OR_SORT_URL = `${GITHUB_ORIGIN}${OR_SORT_PATH}`;
+const OR_SORT_API_QUERY = `repo:${REPO_SLUG} is:issue (label:bug OR label:feat) sort:updated-desc`;
+const OR_SORT_META = `${REPO_SLUG} · Filter: sort:updated-desc label:bug OR label:feat`;
+const CLOSED_PATH = `/${REPO_SLUG}/issues?q=is%3Aclosed`;
+const CLOSED_URL = `${GITHUB_ORIGIN}${CLOSED_PATH}`;
+const CLOSED_META = `${REPO_SLUG} · Filter: is:closed`;
+const OPEN_AND_CLOSED_PATH = `/${REPO_SLUG}/issues?q=is%3Aopen+is%3Aclosed`;
+const OPEN_AND_CLOSED_API_QUERY = `repo:${REPO_SLUG} is:issue is:open is:closed`;
+const OPEN_AND_CLOSED_META = `${REPO_SLUG} · Filter: is:open is:closed`;
+const EMPTY_LIST_MESSAGE = "Für den aktuellen Filter wurden keine Issues mit Abhängigkeiten gefunden.";
 
 const { runE2eTest } = createE2eSuite();
 
@@ -339,4 +366,312 @@ runE2eTest("GraphQL search issueCount truncation shows limit-reached status even
   assertAllGraphqlWithToken(reqs);
   assertGraphqlSearchRequests(reqs, BUG_API_QUERY, [null, "cnt-1"]);
   assertCleanRun(harness, popup, list);
+});
+
+function assertRequestAuthorization(reqs, expectedAuth) {
+  for (const req of reqs) {
+    assert.equal(req.authorization, expectedAuth);
+  }
+}
+
+function buildRestPairFixtures(fromNum, toNum, titlePrefix, overrides) {
+  const fromIssue = makeRestIssue(fromNum, `${titlePrefix} A`, makeSummary(0, 1), overrides);
+  const toIssue = makeRestIssue(toNum, `${titlePrefix} B`, makeSummary(1, 0), overrides);
+  return {
+    pages: [[fromIssue, toIssue]],
+    deps: [
+      ...restDepEntries(fromNum, [], [toIssue]),
+      ...restDepEntries(toNum, [fromIssue], [])
+    ]
+  };
+}
+
+function buildClosedGqlPairFixtures(fromNum, toNum) {
+  const fromNode = makeGqlNode(fromNum, `Closed ${fromNum}`, 0, 1, { state: "CLOSED" });
+  const toNode = makeGqlNode(toNum, `Closed ${toNum}`, 1, 0, { state: "CLOSED" });
+  return {
+    pages: [[fromNode, toNode]],
+    batchEntries: [
+      makeGqlBatchEntry(fromNode, [], [toNode]),
+      makeGqlBatchEntry(toNode, [fromNode], [])
+    ]
+  };
+}
+
+async function assertClosedBadge(page, number) {
+  const badge = shadowLocator(page, `#canvas a.node[data-node-id="${nodeId(number)}"] .state.closed`);
+  assert.equal(await badge.textContent(), "Geschlossen");
+}
+
+async function assertGraphqlSearchRecovery(harness, page, status) {
+  const recovered = buildGqlBugSearchFixtures();
+  harness.mock.clearOverrides();
+  harness.mock.setGraphqlSearchPages(recovered.pages, {
+    cursorPrefix: "rec",
+    expectedQuery: BUG_API_QUERY
+  });
+  harness.mock.setGraphqlBatchNodes(recovered.batchEntries);
+
+  await shadowLocator(page, "#reload").click();
+  await waitForText(status, "Modus: GraphQL-Batch");
+  await waitForAttribute(status, "title", "");
+  assertValidEdges(await readEdgeDescriptors(page), [edgeKey(401, 403), edgeKey(403, 404)]);
+}
+
+async function assertRest422Recovery(harness, page, status) {
+  await shadowLocator(page, "#close").click();
+  const recovered = buildRestPairFixtures(901, 902, "Recovered");
+  harness.mock.clearOverrides();
+  harness.mock.setRestSearchPages(recovered.pages, { expectedQuery: INVALID_SYNTAX_API_QUERY });
+  harness.mock.setRestFixtures(recovered.deps);
+
+  await shadowLocator(page, "#launcher").click();
+  await waitForText(status, "2 Issues im Filter · 2 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 1 Kanten");
+  assert.equal(await status.getAttribute("class"), "status");
+  assertValidEdges(await readEdgeDescriptors(page), [edgeKey(901, 902)]);
+}
+
+async function runRestSearch422Check(harness) {
+  harness.mock.setRestError(makeHttpErrorResponse(422, "Validation Failed"), "/search/issues");
+  const rest = await openPanelAndWaitStatus(harness, INVALID_SYNTAX_URL, ERROR_422_TEXT);
+  const status = shadowLocator(rest.page, "#status");
+  assert.equal(await shadowLocator(rest.page, "#meta").textContent(), INVALID_SYNTAX_META);
+  await assertErrorStatus(status, ERROR_422_TEXT);
+  assert.equal(await shadowLocator(rest.page, "#canvas a.node[data-node-id]").count(), 0);
+
+  const reqs = harness.mockState.apiRequests;
+  assertRestSearchRequests(reqs, 1, INVALID_SYNTAX_API_QUERY);
+  assert.equal(reqs[0].status, 422);
+  assert.equal(reqs.some((req) => req.url === `${API_ORIGIN}/graphql`), false);
+  assert.equal(reqs.some((req) => req.url.includes(`${REPO_PREFIX}/issues?`)), false);
+
+  await assertRest422Recovery(harness, rest.page, status);
+  assertCleanRun(harness, rest);
+  await closePages([rest.page]);
+}
+
+async function runTokenizedSearch422Check(harness) {
+  await harness.resetState();
+  harness.mock.setGraphqlError(makeGraphqlErrorResponse("GraphQL search syntax rejected"), "SearchIssuesPage");
+  harness.mock.setRestError(makeHttpErrorResponse(422, "Validation Failed"), "/search/issues");
+
+  const { popup, panel: list } = await openAuthenticatedPanel(harness, INVALID_SYNTAX_URL, ERROR_422_TEXT);
+  await assertErrorStatus(shadowLocator(list.page, "#status"), ERROR_422_TEXT);
+  assert.equal(await shadowLocator(list.page, "#canvas a.node[data-node-id]").count(), 0);
+
+  const reqs = harness.mockState.apiRequests;
+  assert.equal(reqs.length, 2);
+  assert.equal(reqs[0].operationName, "SearchIssuesPage");
+  assert.equal(reqs[0].variables.searchQuery, INVALID_SYNTAX_API_QUERY);
+  assert.equal(reqs[1].status, 422);
+  assert.equal(reqs[1].authorization, `Bearer ${TEST_TOKEN}`);
+  assertRestSearchRequests([reqs[1]], 1, INVALID_SYNTAX_API_QUERY);
+
+  assertCleanRun(harness, popup, list);
+  await closePages([list.page, popup.page]);
+}
+
+async function runRestOrSortCheck(harness) {
+  const fixtures = buildRestPairFixtures(911, 912, "OrSort");
+  harness.mock.setRestSearchPages(fixtures.pages, { expectedQuery: OR_SORT_API_QUERY });
+  harness.mock.setRestFixtures(fixtures.deps);
+
+  const rest = await openPanelAndWaitStatus(
+    harness,
+    OR_SORT_URL,
+    "2 Issues im Filter · 2 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 1 Kanten"
+  );
+  assertNoTruncation(rest.statusText);
+  assert.equal(await shadowLocator(rest.page, "#meta").textContent(), OR_SORT_META);
+  assertValidEdges(await readEdgeDescriptors(rest.page), [edgeKey(911, 912)]);
+  assertVerticalOrder(await readCardBoxes(rest.page), [911, 912]);
+
+  const reqs = harness.mockState.apiRequests;
+  assertRestSearchRequests(reqs.filter((req) => req.url.includes("/search/issues")), 1, OR_SORT_API_QUERY);
+  assert.equal(reqs.some((req) => req.url.includes(`${REPO_PREFIX}/issues?`)), false);
+  assert.equal(reqs.some((req) => req.url === `${API_ORIGIN}/graphql`), false);
+
+  assertCleanRun(harness, rest);
+  await closePages([rest.page]);
+}
+
+async function runGraphqlOrSortCheck(harness) {
+  await harness.resetState();
+  const fixtures = buildGqlChainFixtures([913, 914], "OrSort");
+  harness.mock.setGraphqlSearchPages(fixtures.pages, {
+    cursorPrefix: "orsort",
+    expectedQuery: OR_SORT_API_QUERY
+  });
+  harness.mock.setGraphqlBatchNodes(fixtures.batchEntries);
+
+  const { popup, panel: list } = await openAuthenticatedPanel(
+    harness,
+    OR_SORT_URL,
+    "2 Issues im Filter · 2 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 1 Kanten · Modus: GraphQL-Batch"
+  );
+  assertNoTruncation(list.statusText);
+  assert.equal(await shadowLocator(list.page, "#meta").textContent(), OR_SORT_META);
+  assertValidEdges(await readEdgeDescriptors(list.page), [edgeKey(913, 914)]);
+  assertVerticalOrder(await readCardBoxes(list.page), [913, 914]);
+
+  const reqs = harness.mockState.apiRequests;
+  assertAllGraphqlWithToken(reqs);
+  assertGraphqlSearchRequests(reqs, OR_SORT_API_QUERY, [null, "orsort-1"]);
+  assert.equal(reqs.some((req) => req.operationName === "RepoIssuesPage"), false);
+
+  assertCleanRun(harness, popup, list);
+  await closePages([list.page, popup.page]);
+}
+
+async function assertSpaOpenAndClosedRest(harness, page) {
+  harness.mock.clearOverrides();
+  harness.mock.setRestSearchPages([[]], { expectedQuery: OPEN_AND_CLOSED_API_QUERY });
+  const countBefore = harness.mockState.apiRequests.length;
+
+  await navigateSpa(page, OPEN_AND_CLOSED_PATH);
+  await waitForText(shadowLocator(page, "#meta"), OPEN_AND_CLOSED_META);
+  const expectedStatus = "0 Issues im Filter · 0 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 0 Kanten";
+  await waitForText(shadowLocator(page, "#status"), expectedStatus);
+  assert.equal(await shadowLocator(page, "#status").textContent(), expectedStatus);
+  assert.equal(await shadowLocator(page, "#canvas .empty").textContent(), EMPTY_LIST_MESSAGE);
+
+  const newReqs = harness.mockState.apiRequests.slice(countBefore);
+  assertRestSearchRequests(newReqs.filter((req) => req.url.includes("/search/issues")), 1, OPEN_AND_CLOSED_API_QUERY);
+  assert.equal(newReqs.some((req) => req.url.includes(`${REPO_PREFIX}/issues?`)), false);
+}
+
+async function assertSpaOpenAndClosedGraphql(harness, page) {
+  harness.mock.clearOverrides();
+  harness.mock.setGraphqlSearchPages([[]], { expectedQuery: OPEN_AND_CLOSED_API_QUERY });
+  const countBefore = harness.mockState.apiRequests.length;
+
+  await navigateSpa(page, OPEN_AND_CLOSED_PATH);
+  await waitForText(shadowLocator(page, "#meta"), OPEN_AND_CLOSED_META);
+  const expectedStatus =
+    "0 Issues im Filter · 0 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 0 Kanten · Modus: GraphQL-Batch";
+  await waitForText(shadowLocator(page, "#status"), expectedStatus);
+  assert.equal(await shadowLocator(page, "#status").textContent(), expectedStatus);
+  assert.equal(await shadowLocator(page, "#canvas .empty").textContent(), EMPTY_LIST_MESSAGE);
+
+  const newReqs = harness.mockState.apiRequests.slice(countBefore);
+  assertAllGraphqlWithToken(newReqs);
+  assertGraphqlSearchRequests(newReqs, OPEN_AND_CLOSED_API_QUERY, [null]);
+  assert.equal(newReqs.some((req) => req.operationName === "RepoIssuesPage"), false);
+}
+
+async function runRestStateFiltersCheck(harness) {
+  const fixtures = buildRestPairFixtures(921, 922, "Closed", { state: "closed" });
+  harness.mock.setRestPages(`${REPO_PREFIX}/issues`, fixtures.pages);
+  harness.mock.setRestFixtures(fixtures.deps);
+
+  const rest = await openPanelAndWaitStatus(
+    harness,
+    CLOSED_URL,
+    "2 Issues im Filter · 2 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 1 Kanten"
+  );
+  assertNoTruncation(rest.statusText);
+  assert.equal(await shadowLocator(rest.page, "#meta").textContent(), CLOSED_META);
+  assertValidEdges(await readEdgeDescriptors(rest.page), [edgeKey(921, 922)]);
+  assertVerticalOrder(await readCardBoxes(rest.page), [921, 922]);
+  await assertClosedBadge(rest.page, 921);
+
+  const reqs = harness.mockState.apiRequests;
+  const listReqs = reqs.filter((req) => req.url.includes(`${REPO_PREFIX}/issues?`));
+  assert.equal(listReqs.length, 1);
+  const listParams = new URL(listReqs[0].url).searchParams;
+  assert.equal(listParams.get("state"), "closed");
+  assert.equal(listParams.get("per_page"), "100");
+  assert.equal(reqs.some((req) => req.url.includes("/search/issues")), false);
+  assert.equal(reqs.some((req) => req.url === `${API_ORIGIN}/graphql`), false);
+
+  await assertSpaOpenAndClosedRest(harness, rest.page);
+  assertCleanRun(harness, rest);
+  await closePages([rest.page]);
+}
+
+async function runGraphqlStateFiltersCheck(harness) {
+  await harness.resetState();
+  const fixtures = buildClosedGqlPairFixtures(923, 924);
+  harness.mock.setGraphqlRepoIssuePages(fixtures.pages);
+  harness.mock.setGraphqlBatchNodes(fixtures.batchEntries);
+
+  const { popup, panel: list } = await openAuthenticatedPanel(
+    harness,
+    CLOSED_URL,
+    "2 Issues im Filter · 2 im Graphen (0 Kontext) · 0 ohne Abhängigkeiten · 1 Kanten · Modus: GraphQL-Batch"
+  );
+  assert.equal(await shadowLocator(list.page, "#meta").textContent(), CLOSED_META);
+  assertValidEdges(await readEdgeDescriptors(list.page), [edgeKey(923, 924)]);
+  await assertClosedBadge(list.page, 923);
+
+  const reqs = harness.mockState.apiRequests;
+  assertAllGraphqlWithToken(reqs);
+  const repoReqs = reqs.filter((req) => req.operationName === "RepoIssuesPage");
+  assert.equal(repoReqs.length, 1);
+  assert.deepEqual(repoReqs[0].variables.states, ["CLOSED"]);
+  assert.equal(reqs.some((req) => req.operationName === "SearchIssuesPage"), false);
+
+  await assertSpaOpenAndClosedGraphql(harness, list.page);
+  assertCleanRun(harness, popup, list);
+  await closePages([list.page, popup.page]);
+}
+
+runE2eTest("GraphQL SearchIssuesPage error falls back to REST /search/issues with tooltip, syncs rate limit, and recovers on reload", async (harness) => {
+  harness.mock.setGraphqlError(
+    makeGraphqlErrorResponse("GraphQL search backend unavailable", { remaining: 4986 }),
+    "SearchIssuesPage"
+  );
+  const bug = buildRestBugSearchFixtures();
+  harness.mock.setRestSearchPages(bug.pages, { expectedQuery: BUG_API_QUERY });
+  harness.mock.setRestFixtures(bug.deps);
+
+  const { popup, panel: list } = await openAuthenticatedPanel(
+    harness,
+    BUG_URL,
+    "4 Issues im Filter · 3 im Graphen (0 Kontext) · 1 ohne Abhängigkeiten · 2 Kanten · Modus: REST-Fallback (GraphQL fehlgeschlagen)"
+  );
+  assertNoTruncation(list.statusText);
+  assert.equal(await shadowLocator(list.page, "#meta").textContent(), BUG_META);
+
+  const status = shadowLocator(list.page, "#status");
+  assert.equal(await status.getAttribute("class"), "status");
+  assert.equal(await status.getAttribute("title"), "GraphQL-Fehler: GraphQL search backend unavailable");
+
+  assertValidEdges(await readEdgeDescriptors(list.page), [edgeKey(301, 303), edgeKey(303, 304)]);
+  assertVerticalOrder(await readCardBoxes(list.page), [301, 303, 304]);
+  await assertNonContextCards(list.page, [301, 303, 304]);
+
+  const reqs = harness.mockState.apiRequests;
+  assert.equal(reqs[0].url, `${API_ORIGIN}/graphql`);
+  assert.equal(reqs[0].operationName, "SearchIssuesPage");
+  assert.equal(reqs[0].authorization, `Bearer ${TEST_TOKEN}`);
+  assert.equal(reqs[0].variables.searchQuery, BUG_API_QUERY);
+
+  const searchReqs = reqs.filter((req) => req.url.includes("/search/issues"));
+  assertRestSearchRequests(searchReqs, 2, BUG_API_QUERY);
+  assertRequestAuthorization(searchReqs, `Bearer ${TEST_TOKEN}`);
+
+  const depReqs = reqs.filter((req) => req.url.startsWith(`${API_ORIGIN}/repos/`));
+  assertAllRestRequests(depReqs, `Bearer ${TEST_TOKEN}`);
+  assert.equal(reqs.some((req) => req.operationName === "RepoIssuesPage"), false);
+  assert.equal(reqs.some((req) => req.url.includes(`${REPO_PREFIX}/issues?`)), false);
+
+  await waitForText(popup.page.locator("#rate-limit-value"), "4986 / 5000 Punkte verfügbar");
+  await assertGraphqlSearchRecovery(harness, list.page, status);
+  assertCleanRun(harness, popup, list);
+});
+
+runE2eTest("HTTP 422 on REST /search/issues renders error state without caching and propagates after GraphQL search fallback", async (harness) => {
+  await runRestSearch422Check(harness);
+  await runTokenizedSearch422Check(harness);
+});
+
+runE2eTest("extended search syntax wraps OR and moves sort:updated-desc to the end in REST q and GraphQL searchQuery", async (harness) => {
+  await runRestOrSortCheck(harness);
+  await runGraphqlOrSortCheck(harness);
+});
+
+runE2eTest("is:closed uses REST/GraphQL list routes while is:open is:closed routes to Search API across SPA navigation", async (harness) => {
+  await runRestStateFiltersCheck(harness);
+  await runGraphqlStateFiltersCheck(harness);
 });

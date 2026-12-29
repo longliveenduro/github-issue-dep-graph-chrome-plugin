@@ -37,10 +37,10 @@ const {
   assertCleanRun,
   assertValidDetailGraph,
   assertValidListGraph,
+  assertErrorStatus,
   assertAllRestRequests
 } = require("./helpers/e2e-assertions");
 
-const ERROR_COLOR_RGB = "rgb(207, 34, 46)";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const DETAIL_FALLBACK_STATUS =
@@ -56,14 +56,6 @@ const ERROR_403_RATE_LIMIT_TEXT = "GitHub-API-Limit erreicht. Bitte später erne
 
 const suite = createE2eSuite();
 const { runE2eTest } = suite;
-
-async function assertErrorStatus(locator, expectedText) {
-  await waitForText(locator, expectedText);
-  assert.equal(await locator.getAttribute("class"), "status error");
-  assert.equal(await locator.getAttribute("title"), "");
-  const color = await locator.evaluate((el) => getComputedStyle(el).color);
-  assert.equal(color, ERROR_COLOR_RGB);
-}
 
 async function assertPopupRateLimitFailure(harness, popupPage, errorSpec, expectedMessage) {
   harness.mock.setGraphqlError(errorSpec, "GraphqlRateLimit");
