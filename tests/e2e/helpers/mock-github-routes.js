@@ -1,79 +1,28 @@
 "use strict";
 
-const REPO_OWNER = "e2e-owner";
-const REPO_NAME = "e2e-repo";
-const GITHUB_ORIGIN = "https://github.com";
-const API_ORIGIN = "https://api.github.com";
+const {
+  REPO_OWNER,
+  REPO_NAME,
+  REPO_SLUG,
+  REPO_PREFIX,
+  GITHUB_ORIGIN,
+  API_ORIGIN,
+  makeRestIssue,
+  makeExternalRestIssue,
+  makeSummary,
+  makeGqlIssue,
+  makeGqlSummary,
+  makeGqlNode,
+  makeConnection,
+  makeGqlBatchEntry
+} = require("./e2e-fixtures");
 const ALLOWED_SCHEMES = ["chrome-extension:", "about:", "data:", "blob:"];
 
 const ISSUE_HTML_PATHS = new Set([
-  `/${REPO_OWNER}/${REPO_NAME}/issues/10`,
-  `/${REPO_OWNER}/${REPO_NAME}/issues`,
-  `/${REPO_OWNER}/${REPO_NAME}/pulls`
+  `/${REPO_SLUG}/issues/10`,
+  `/${REPO_SLUG}/issues`,
+  `/${REPO_SLUG}/pulls`
 ]);
-
-function makeRestIssue(number, title, summary, overrides) {
-  const issue = {
-    number,
-    title,
-    state: "open",
-    html_url: `${GITHUB_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/issues/${number}`,
-    repository_url: `${API_ORIGIN}/repos/${REPO_OWNER}/${REPO_NAME}`,
-    pull_request: null
-  };
-  if (summary) issue.issue_dependencies_summary = summary;
-  return overrides ? Object.assign(issue, overrides) : issue;
-}
-
-function makeExternalRestIssue(owner, repo, number, title, overrides) {
-  const externalMeta = {
-    html_url: `${GITHUB_ORIGIN}/${owner}/${repo}/issues/${number}`,
-    repository_url: `${API_ORIGIN}/repos/${owner}/${repo}`
-  };
-  return makeRestIssue(number, title, null, Object.assign(externalMeta, overrides));
-}
-
-function makeSummary(blockedBy, blocking) {
-  return {
-    blocked_by: blockedBy,
-    total_blocked_by: blockedBy,
-    blocking,
-    total_blocking: blocking
-  };
-}
-
-function makeGqlSummary(blockedBy, blocking) {
-  return {
-    blockedBy,
-    totalBlockedBy: blockedBy,
-    blocking,
-    totalBlocking: blocking
-  };
-}
-
-function makeGqlIssue(id, number, title, summary, overrides) {
-  const issue = {
-    __typename: "Issue",
-    id,
-    number,
-    title,
-    state: "OPEN",
-    url: `${GITHUB_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/issues/${number}`,
-    repository: {
-      name: REPO_NAME,
-      owner: { login: REPO_OWNER }
-    }
-  };
-  if (summary) issue.issueDependenciesSummary = summary;
-  return overrides ? Object.assign(issue, overrides) : issue;
-}
-
-function makeConnection(nodes, pageInfo) {
-  return {
-    pageInfo: pageInfo || { hasNextPage: false, endCursor: null },
-    nodes
-  };
-}
 
 const ISSUE_5 = makeRestIssue(5, "Blocker Foundation");
 const ISSUE_10 = makeRestIssue(10, "Root Feature");
@@ -83,15 +32,14 @@ const ISSUE_21 = makeRestIssue(21, "UI Integration", makeSummary(1, 0));
 const ISSUE_22 = makeRestIssue(22, "Isolated Docs", makeSummary(0, 0));
 const ISSUE_23 = makeRestIssue(23, "Isolated Cleanup", makeSummary(0, 0));
 
-const GQL_5 = makeGqlIssue("I_e2e_5", 5, "Blocker Foundation");
-const GQL_10 = makeGqlIssue("I_e2e_10", 10, "Root Feature");
-const GQL_12 = makeGqlIssue("I_e2e_12", 12, "Follow-up Rollout");
-const GQL_20 = makeGqlIssue("I_e2e_20", 20, "API Schema", makeGqlSummary(0, 1));
-const GQL_21 = makeGqlIssue("I_e2e_21", 21, "UI Integration", makeGqlSummary(1, 0));
-const GQL_22 = makeGqlIssue("I_e2e_22", 22, "Isolated Docs", makeGqlSummary(0, 0));
-const GQL_23 = makeGqlIssue("I_e2e_23", 23, "Isolated Cleanup", makeGqlSummary(0, 0));
+const GQL_5 = makeGqlNode(5, "Blocker Foundation");
+const GQL_10 = makeGqlNode(10, "Root Feature");
+const GQL_12 = makeGqlNode(12, "Follow-up Rollout");
+const GQL_20 = makeGqlNode(20, "API Schema", 0, 1);
+const GQL_21 = makeGqlNode(21, "UI Integration", 1, 0);
+const GQL_22 = makeGqlNode(22, "Isolated Docs", 0, 0);
+const GQL_23 = makeGqlNode(23, "Isolated Cleanup", 0, 0);
 
-const REPO_PREFIX = `/repos/${REPO_OWNER}/${REPO_NAME}`;
 const REST_GET_FIXTURES = new Map([
   [`${REPO_PREFIX}/issues/10`, ISSUE_10],
   [`${REPO_PREFIX}/issues/10/dependencies/blocked_by`, [ISSUE_5]],
@@ -105,10 +53,10 @@ const REST_GET_FIXTURES = new Map([
 ]);
 
 const GQL_BATCH_BY_ID = new Map([
-  ["I_e2e_5", Object.assign({}, GQL_5, { blockedBy: makeConnection([]), blocking: makeConnection([GQL_10]) })],
-  ["I_e2e_12", Object.assign({}, GQL_12, { blockedBy: makeConnection([GQL_10]), blocking: makeConnection([]) })],
-  ["I_e2e_20", Object.assign({}, GQL_20, { blockedBy: makeConnection([]), blocking: makeConnection([GQL_21]) })],
-  ["I_e2e_21", Object.assign({}, GQL_21, { blockedBy: makeConnection([GQL_20]), blocking: makeConnection([]) })]
+  ["I_e2e_5", makeGqlBatchEntry(GQL_5, [], [GQL_10])],
+  ["I_e2e_12", makeGqlBatchEntry(GQL_12, [GQL_10], [])],
+  ["I_e2e_20", makeGqlBatchEntry(GQL_20, [], [GQL_21])],
+  ["I_e2e_21", makeGqlBatchEntry(GQL_21, [GQL_20], [])]
 ]);
 
 function isAllowedInternalUrl(urlString) {
@@ -170,13 +118,14 @@ function makeRateLimitExhaustedResponse(limit) {
   };
 }
 
+function buildRemainingHeaders(options) {
+  if (options.remaining === undefined) return {};
+  return rateLimitHeaders(options.remaining, futureResetWindow().resetHeader, options.limit);
+}
+
 function resolveGraphqlErrorHeaders(options) {
   const opts = options || {};
-  if (opts.headers) return opts.headers;
-  if (opts.remaining !== undefined) {
-    return rateLimitHeaders(opts.remaining, futureResetWindow().resetHeader, opts.limit);
-  }
-  return {};
+  return opts.headers || buildRemainingHeaders(opts);
 }
 
 function makeGraphqlSuccessResponse(data, options) {
@@ -297,16 +246,22 @@ function parsePositiveIndex(raw) {
   return Number.parseInt(raw, 10);
 }
 
+function isPositiveInteger(value) {
+  return Number.isInteger(value) && value >= 1;
+}
+
 function readPageNumber(parsed) {
-  const raw = parsed.searchParams.get("page") || "1";
-  const value = Number.parseInt(raw, 10);
-  return Number.isInteger(value) && value >= 1 ? value : 1;
+  const value = Number.parseInt(parsed.searchParams.get("page") || "1", 10);
+  return isPositiveInteger(value) ? value : 1;
+}
+
+function parsePrefixedCursor(after, prefix) {
+  return after.startsWith(prefix) ? parsePositiveIndex(after.slice(prefix.length)) : -1;
 }
 
 function resolveCursorIndex(after, cursorPrefix) {
   if (!after) return 0;
-  const prefix = `${cursorPrefix || "cursor"}-`;
-  return after.startsWith(prefix) ? parsePositiveIndex(after.slice(prefix.length)) : -1;
+  return parsePrefixedCursor(after, `${cursorPrefix || "cursor"}-`);
 }
 
 function countNestedItems(pages) {
@@ -358,18 +313,24 @@ function createRestSearchHandler(pages, options) {
   };
 }
 
+function hasMorePages(pageIndex, pageCount, opts) {
+  return pageIndex + 1 < pageCount || Boolean(opts.hasMoreAfterLastPage);
+}
+
 function buildPagedConnection(pages, pageIndex, opts) {
-  const hasNextPage = pageIndex + 1 < pages.length || Boolean(opts.hasMoreAfterLastPage);
-  const prefix = opts.cursorPrefix || "cursor";
-  const endCursor = hasNextPage ? `${prefix}-${pageIndex + 1}` : null;
+  const hasNextPage = hasMorePages(pageIndex, pages.length, opts);
+  const endCursor = hasNextPage ? `${opts.cursorPrefix || "cursor"}-${pageIndex + 1}` : null;
   return makeConnection(pages[pageIndex], { hasNextPage, endCursor });
+}
+
+function clampPageIndex(index, pageCount) {
+  return isOutOfBounds(index, pageCount) ? -1 : index;
 }
 
 function resolvePagedRequestIndex(variables, pageCount, opts) {
   const vars = variables || {};
   if (hasQueryMismatch(opts.expectedQuery, vars.searchQuery)) return -1;
-  const pageIndex = resolveCursorIndex(vars.after, opts.cursorPrefix);
-  return isOutOfBounds(pageIndex, pageCount) ? -1 : pageIndex;
+  return clampPageIndex(resolveCursorIndex(vars.after, opts.cursorPrefix), pageCount);
 }
 
 function createGraphqlPagedHandler(pages, options, wrapPayload) {
@@ -450,16 +411,27 @@ function handleGithubPage(state, config, route, parsed) {
   });
 }
 
+function handleDefaultRest(state, route, request, parsed) {
+  const payload = resolveDefaultRestPayload(parsed);
+  if (payload === undefined) return handleUnexpected(state, route);
+  recordApiRequest(state, request, {});
+  return jsonResponse(route, 200, payload);
+}
+
 function handleRestRequest(state, config, route, parsed) {
   const request = route.request();
   if (request.method() !== "GET") return handleUnexpected(state, route);
   const spec = resolveOverride(config.restByPath, parsed.pathname, config.restDefault);
   const override = materializeOverride(spec, { request, parsed });
   if (override) return fulfillOrUnexpected(state, route, request, {}, override);
-  const payload = resolveDefaultRestPayload(parsed);
-  if (payload === undefined) return handleUnexpected(state, route);
-  recordApiRequest(state, request, {});
-  return jsonResponse(route, 200, payload);
+  return handleDefaultRest(state, route, request, parsed);
+}
+
+function handleDefaultGraphql(state, route, request, operationName, variables) {
+  const result = buildGraphqlResponse(operationName, variables);
+  if (!result) return handleUnexpected(state, route);
+  recordApiRequest(state, request, { operationName, variables });
+  return jsonResponse(route, 200, result.payload, result.headers);
 }
 
 function handleGraphqlRequest(state, config, route) {
@@ -472,10 +444,7 @@ function handleGraphqlRequest(state, config, route) {
   if (override) {
     return fulfillOrUnexpected(state, route, request, { operationName, variables: body.variables }, override);
   }
-  const result = buildGraphqlResponse(operationName, body.variables);
-  if (!result) return handleUnexpected(state, route);
-  recordApiRequest(state, request, { operationName, variables: body.variables });
-  return jsonResponse(route, 200, result.payload, result.headers);
+  return handleDefaultGraphql(state, route, request, operationName, body.variables);
 }
 
 function createMockGithubRoutes() {
@@ -562,13 +531,16 @@ function createMockGithubRoutes() {
     return handleRestRequest(state, config, route, parsed);
   }
 
-  function handleRoute(route) {
-    const urlString = route.request().url();
-    if (isAllowedInternalUrl(urlString)) return route.continue();
-    const parsed = new URL(urlString);
+  function handleOriginRoute(route, parsed) {
     if (parsed.origin === GITHUB_ORIGIN) return handleGithubPage(state, config, route, parsed);
     if (parsed.origin === API_ORIGIN) return handleApiRoute(route, parsed);
     return handleUnexpected(state, route);
+  }
+
+  function handleRoute(route) {
+    const urlString = route.request().url();
+    if (isAllowedInternalUrl(urlString)) return route.continue();
+    return handleOriginRoute(route, new URL(urlString));
   }
 
   return {
@@ -592,6 +564,8 @@ function createMockGithubRoutes() {
 module.exports = {
   REPO_OWNER,
   REPO_NAME,
+  REPO_SLUG,
+  REPO_PREFIX,
   GITHUB_ORIGIN,
   API_ORIGIN,
   makeRestIssue,

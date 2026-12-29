@@ -9,10 +9,13 @@ const MAX_SHADOW_DOM_CHARS = 65536;
 const DISABLED_ENV_VALUES = new Set(["0", "false", "off", "no"]);
 let artifactSequence = 0;
 
-function resolveArtifactDir(explicitDir) {
-  if (explicitDir) return path.resolve(explicitDir);
+function readEnvArtifactDir() {
   const envDir = String(process.env.E2E_ARTIFACT_DIR || "").trim();
   return envDir ? path.resolve(envDir) : DEFAULT_ARTIFACT_DIR;
+}
+
+function resolveArtifactDir(explicitDir) {
+  return explicitDir ? path.resolve(explicitDir) : readEnvArtifactDir();
 }
 
 function resolveTraceEnabled(explicitOption) {
@@ -144,10 +147,14 @@ function extractShadowSummary(raw) {
   };
 }
 
+function isShadowPresent(data) {
+  return Boolean(data && data.present);
+}
+
 async function capturePageShadowDom(page, targetPath, hostSelector, maxChars) {
   const result = await readShadowDomSafe(page, hostSelector);
   if (result.error) return { present: false, file: "", error: result.error };
-  if (!result.data || !result.data.present) return { present: false, file: "", error: "" };
+  if (!isShadowPresent(result.data)) return { present: false, file: "", error: "" };
   const compacted = compactShadowDomHtml(result.data.html, maxChars);
   fs.writeFileSync(targetPath, compacted.html, "utf8");
   return {
@@ -238,10 +245,13 @@ function isTraceEnabled(trace) {
   return Boolean(trace && trace.enabled);
 }
 
+function formatMissingTrace(trace) {
+  return `Trace: none (${trace.error || "unavailable"})`;
+}
+
 function formatTraceLine(trace) {
   if (!isTraceEnabled(trace)) return "Trace: disabled";
-  if (trace.file) return `Trace: ${trace.file}`;
-  return `Trace: none (${trace.error || "unavailable"})`;
+  return trace.file ? `Trace: ${trace.file}` : formatMissingTrace(trace);
 }
 
 function formatShadowSummary(summary) {
@@ -250,11 +260,19 @@ function formatShadowSummary(summary) {
   return ` (panelHidden=${summary.panelHidden}, theme=${theme}, nodes=${summary.nodeCount}, edges=${summary.edgeCount})`;
 }
 
+function formatMissingShadowDom(shadowDom) {
+  if (shadowDom.error) return `  shadowDom: none (${shadowDom.error})`;
+  return "  shadowDom: absent";
+}
+
 function formatShadowDomLine(shadowDom) {
   if (!shadowDom) return "  shadowDom: absent";
   if (shadowDom.file) return `  shadowDom: ${shadowDom.file}${formatShadowSummary(shadowDom.summary)}`;
-  if (shadowDom.error) return `  shadowDom: none (${shadowDom.error})`;
-  return "  shadowDom: absent";
+  return formatMissingShadowDom(shadowDom);
+}
+
+function appendConsoleMessages(lines, messages) {
+  for (const msg of messages) lines.push(formatConsoleLine("console.", msg));
 }
 
 function formatPageLogSection(pageInfo) {
@@ -267,7 +285,7 @@ function formatPageLogSection(pageInfo) {
     formatShadowDomLine(pageInfo.shadowDom)
   ];
   for (const err of pageInfo.pageErrors) lines.push(`  pageerror: ${err}`);
-  for (const msg of pageInfo.consoleMessages) lines.push(formatConsoleLine("console.", msg));
+  appendConsoleMessages(lines, pageInfo.consoleMessages);
   return lines;
 }
 
@@ -319,20 +337,12 @@ function cloneMockState(mockState) {
   };
 }
 
-async function captureFailureArtifacts(options) {
-  const dir = resolveArtifactDir(options.artifactDir);
-  const prefix = buildArtifactPrefix(options.testName);
-  fs.mkdirSync(dir, { recursive: true });
+function resolveTraceFilePath(dir, trace) {
+  return trace.file ? path.join(dir, trace.file) : "";
+}
 
-  // Stop tracing before collecting screenshots/DOM snapshots so the trace ends cleanly at test failure.
-  const trace = await captureTraceSafely(options.saveTrace, path.join(dir, `${prefix}-trace.zip`));
-  const { pages, screenshots, shadowSnapshots } = await collectAllPages(
-    options.trackedPages || [],
-    dir,
-    prefix,
-    { hostSelector: options.hostSelector, maxShadowDomChars: options.maxShadowDomChars }
-  );
-  const report = {
+function buildFailureReport(options, trace, pages, storage) {
+  return {
     testName: options.testName,
     timestamp: new Date().toISOString(),
     error: {
@@ -342,10 +352,31 @@ async function captureFailureArtifacts(options) {
     trace,
     serviceWorkerUrl: options.serviceWorkerUrl || "",
     serviceWorkerLogs: cloneArray(options.serviceWorkerLogs),
-    storage: await readStorageSafe(options.readStorage),
+    storage,
     mockState: cloneMockState(options.mockState),
     pages
   };
+}
+
+function toList(value) {
+  return value ? Array.from(value) : [];
+}
+
+async function captureFailureArtifacts(options) {
+  const dir = resolveArtifactDir(options.artifactDir);
+  const prefix = buildArtifactPrefix(options.testName);
+  fs.mkdirSync(dir, { recursive: true });
+
+  // Stop tracing before collecting screenshots/DOM snapshots so the trace ends cleanly at test failure.
+  const trace = await captureTraceSafely(options.saveTrace, path.join(dir, `${prefix}-trace.zip`));
+  const { pages, screenshots, shadowSnapshots } = await collectAllPages(
+    toList(options.trackedPages),
+    dir,
+    prefix,
+    { hostSelector: options.hostSelector, maxShadowDomChars: options.maxShadowDomChars }
+  );
+  const storage = await readStorageSafe(options.readStorage);
+  const report = buildFailureReport(options, trace, pages, storage);
 
   const jsonPath = path.join(dir, `${prefix}-diagnostics.json`);
   const logPath = path.join(dir, `${prefix}-diagnostics.log`);
@@ -356,7 +387,7 @@ async function captureFailureArtifacts(options) {
     prefix,
     jsonPath,
     logPath,
-    tracePath: trace.file ? path.join(dir, trace.file) : "",
+    tracePath: resolveTraceFilePath(dir, trace),
     screenshots,
     shadowSnapshots
   };
