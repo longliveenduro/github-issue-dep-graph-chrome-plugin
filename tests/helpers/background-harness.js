@@ -83,16 +83,58 @@ function createDispatchHelper(listeners) {
   };
 }
 
+function createFakeClock(initialNow) {
+  if (typeof initialNow !== "number") {
+    return { DateCtor: Date, advanceTime: () => {} };
+  }
+  let currentNow = initialNow;
+  function FakeDate(...args) {
+    if (!new.target) return new Date(currentNow).toString();
+    return args.length === 0 ? new Date(currentNow) : new Date(...args);
+  }
+  FakeDate.now = () => currentNow;
+  FakeDate.parse = Date.parse;
+  FakeDate.UTC = Date.UTC;
+  return {
+    DateCtor: FakeDate,
+    advanceTime(ms) {
+      currentNow += ms;
+    }
+  };
+}
+
+function createTabsStub(opts, tabMessages) {
+  if (opts.omitTabsApi) return undefined;
+  return {
+    sendMessage(tabId, message, options) {
+      tabMessages.push({
+        tabId,
+        message: cloneMessagePayload(message),
+        options: cloneMessagePayload(options)
+      });
+      if (typeof opts.onTabSendMessage === "function") {
+        return opts.onTabSendMessage(tabId, message, options);
+      }
+      return Promise.resolve();
+    }
+  };
+}
+
 function createBackgroundEnv(options) {
   const opts = options || {};
   const storageStub = createStorageLocalStub(opts);
+  const clock = createFakeClock(opts.initialNow);
   const importedScripts = [];
   const listeners = [];
   const builderCalls = [];
   const graphqlCalls = [];
+  const tabMessages = [];
 
   const chrome = {
-    storage: { local: storageStub.local },
+    storage: {
+      local: storageStub.local,
+      onChanged: opts.omitStorageOnChanged ? undefined : storageStub.onChanged
+    },
     runtime: {
       onMessage: {
         addListener(fn) {
@@ -101,10 +143,13 @@ function createBackgroundEnv(options) {
       }
     }
   };
+  const tabsStub = createTabsStub(opts, tabMessages);
+  if (tabsStub) chrome.tabs = tabsStub;
 
   const sandbox = {
     chrome,
     console,
+    Date: clock.DateCtor,
     URL,
     URLSearchParams,
     Response,
@@ -121,6 +166,9 @@ function createBackgroundEnv(options) {
       for (const scriptPath of paths) runImportedScript(context, scriptPath);
       return;
     }
+    if (paths.includes("lib/graph-cache.js")) {
+      runImportedScript(context, "lib/graph-cache.js");
+    }
     sandbox.GhDepGraphBuilder = createBuilderStub(opts, builderCalls);
     sandbox.GhDepGraphGraphql = createGraphqlStub(opts, graphqlCalls);
   };
@@ -135,6 +183,10 @@ function createBackgroundEnv(options) {
     storageCalls: storageStub.calls,
     builderCalls,
     graphqlCalls,
+    tabMessages,
+    emitStorageChange: storageStub.emitChange,
+    advanceTime: clock.advanceTime,
+    clearGraphCache: () => sandbox.clearGraphCache(),
     dispatchMessage: createDispatchHelper(listeners)
   };
 }

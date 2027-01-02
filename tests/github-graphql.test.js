@@ -536,3 +536,41 @@ test("covers rate-limit, header, error, and pagination edge cases", async () => 
     { items: [], pagesUsed: 1, truncated: true }
   );
 });
+
+test("fetchRepoIssuesGraphql and fetchSearchIssuesGraphql report page progress via onPage callback", async () => {
+  const repoMock = createGraphqlMock((_call, idx) => jsonResponse({
+    data: {
+      repository: {
+        issues: makeConnection(
+          [makeGqlIssue("o", "r", idx + 1)],
+          idx === 0,
+          idx === 0 ? "c1" : null,
+          { totalCount: 2 }
+        )
+      }
+    }
+  }));
+  const repoPages = [];
+  await fetchRepoIssuesGraphql("o", "r", "open", "tok", {
+    fetchImpl: repoMock.fetchImpl,
+    maxPages: 5,
+    onPage: (info) => repoPages.push(info)
+  });
+  assert.deepEqual(repoPages, [
+    { page: 1, maxPages: 5, loadedCount: 1 },
+    { page: 2, maxPages: 5, loadedCount: 2 }
+  ]);
+
+  const searchMock = createGraphqlMock(() => jsonResponse({
+    data: {
+      search: makeConnection([makeGqlIssue("o", "r", 10)], false, null, { issueCount: 1 })
+    }
+  }));
+  const searchPages = [];
+  await fetchSearchIssuesGraphql("repo:o/r is:issue", "tok", {
+    fetchImpl: searchMock.fetchImpl,
+    maxPages: 5,
+    onPage: (info) => searchPages.push(info)
+  });
+  assert.deepEqual(searchPages, [{ page: 1, maxPages: 5, loadedCount: 1 }]);
+});

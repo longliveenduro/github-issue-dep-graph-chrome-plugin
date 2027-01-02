@@ -414,3 +414,38 @@ test("global scope IIFE attaches GhDepGraphApi and uses global fetch and default
   assert.deepEqual(JSON.parse(JSON.stringify(pageResult)), { items: [makeItem(10)], truncated: false });
   assert.equal(mock.calls.length, 2);
 });
+
+test("fetchRepoIssues and fetchSearchIssues report page progress via onPage callback", async () => {
+  const repoP1 = `${API_ROOT}/repos/o/r/issues?state=open&per_page=100`;
+  const repoP2 = `${repoP1}&page=2`;
+  const searchP1 = `${API_ROOT}/search/issues?q=repo%3Ao%2Fr%20is%3Aissue&advanced_search=true&per_page=100`;
+  const searchP2 = `${API_ROOT}/search/issues?q=repo%3Ao%2Fr%20is%3Aissue&page=2`;
+  const mock = createRouteMock({
+    [repoP1]: () => jsonResponse([makeItem(1)], 200, { Link: `<${repoP2}>; rel="next"` }),
+    [repoP2]: () => jsonResponse([makeItem(2)]),
+    [searchP1]: () => jsonResponse({ total_count: 2, items: [makeItem(10)] }, 200, { Link: `<${searchP2}>; rel="next"` }),
+    [searchP2]: () => jsonResponse({ total_count: 2, items: [makeItem(11)] })
+  });
+
+  const repoPages = [];
+  await fetchRepoIssues("o", "r", "open", "tok", {
+    fetchImpl: mock.fetchImpl,
+    maxPages: 2,
+    onPage: (info) => repoPages.push(info)
+  });
+  assert.deepEqual(repoPages, [
+    { page: 1, maxPages: 2, loadedCount: 1 },
+    { page: 2, maxPages: 2, loadedCount: 2 }
+  ]);
+
+  const searchPages = [];
+  await fetchSearchIssues("repo:o/r is:issue", "tok", {
+    fetchImpl: mock.fetchImpl,
+    maxPages: 2,
+    onPage: (info) => searchPages.push(info)
+  });
+  assert.deepEqual(searchPages, [
+    { page: 1, maxPages: 2, loadedCount: 1 },
+    { page: 2, maxPages: 2, loadedCount: 2 }
+  ]);
+});

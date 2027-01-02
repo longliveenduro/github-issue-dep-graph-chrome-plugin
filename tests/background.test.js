@@ -6,7 +6,8 @@ const EXPECTED_IMPORTS = [
   "lib/url-parser.js",
   "lib/github-api.js",
   "lib/github-graphql.js",
-  "lib/graph-builder.js"
+  "lib/graph-builder.js",
+  "lib/graph-cache.js"
 ];
 
 function makeJsonResponse(body, status) {
@@ -369,4 +370,202 @@ test("wires real lib scripts for GraphQL rateLimit persistence, manual REST over
     "https://api.github.com/repos/octocat/hello-world/issues?state=open&per_page=100",
     "https://api.github.com/graphql"
   ]);
+});
+
+test("caches successful detail and list loads for 120s, returns cache metadata, and skips rateLimit overwrite", async () => {
+  const initialNow = Date.parse("2026-12-25T18:00:00.000Z");
+  let callCount = 0;
+  const env = createBackgroundEnv({
+    initialNow,
+    initialStorage: { githubToken: "ghp_tok", loadMode: "auto" },
+    onBuildListDependencyGraph: () => {
+      callCount += 1;
+      return Promise.resolve({
+        ok: true,
+        mode: "list",
+        version: callCount,
+        rateLimit: { remaining: 5000 - callCount, limit: 5000, resetAt: "2026-12-25T19:00:00Z", cost: 1 }
+      });
+    }
+  });
+  const msg = { type: "LOAD_LIST_DEPENDENCY_GRAPH", repo: { owner: "octocat", name: "hello-world", query: "label:bug" } };
+
+  const first = await env.dispatchMessage(msg);
+  assert.equal(first.response.version, 1);
+  assert.equal("cached" in first.response, false);
+  assert.equal(env.builderCalls.length, 1);
+  assert.equal(env.storageCalls.set.length, 1);
+
+  env.advanceTime(119999);
+  const hit = await env.dispatchMessage(msg);
+  assert.equal(env.builderCalls.length, 1);
+  assert.equal(env.storageCalls.set.length, 1);
+  assert.equal(hit.response.version, 1);
+  assert.equal(hit.response.cached, true);
+  assert.equal(hit.response.cachedAt, "2026-12-25T18:00:00.000Z");
+  assert.equal(hit.response.cacheAgeMs, 119999);
+
+  env.advanceTime(1);
+  const expired = await env.dispatchMessage(msg);
+  assert.equal(env.builderCalls.length, 2);
+  assert.equal(expired.response.version, 2);
+  assert.equal("cached" in expired.response, false);
+  assert.equal(env.storageCalls.set.length, 2);
+});
+
+test("isolates cache entries by repo, mode, query/issue, token, loadMode and supports forceRefresh", async () => {
+  let seq = 0;
+  const env = createBackgroundEnv({
+    initialNow: Date.parse("2026-12-25T18:00:00.000Z"),
+    initialStorage: { githubToken: "ghp_one", loadMode: "auto" },
+    onBuildDependencyGraph: () => Promise.resolve({ ok: true, mode: "issue", seq: ++seq }),
+    onBuildListDependencyGraph: () => Promise.resolve({ ok: true, mode: "list", seq: ++seq, fallbackUsed: true })
+  });
+
+  const detail = { type: "LOAD_DEPENDENCY_GRAPH", repo: { owner: "o", name: "r", number: "1" } };
+  const listA = { type: "LOAD_LIST_DEPENDENCY_GRAPH", repo: { owner: "o", name: "r", query: "label:a" } };
+  const listB = { type: "LOAD_LIST_DEPENDENCY_GRAPH", repo: { owner: "o", name: "r", query: "label:b" } };
+
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 1);
+  assert.equal((await env.dispatchMessage(listA)).response.seq, 2);
+  assert.equal((await env.dispatchMessage(listA)).response.cached, true); // fallbackUsed: true is cached
+  assert.equal((await env.dispatchMessage(listB)).response.seq, 3);
+
+  env.storage.loadMode = "rest";
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 4);
+  env.storage.loadMode = "auto";
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 1);
+  assert.equal((await env.dispatchMessage(detail)).response.cached, true);
+
+  env.storage.githubToken = "ghp_two";
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 5);
+
+  const forced = await env.dispatchMessage(Object.assign({}, detail, { forceRefresh: true }));
+  assert.equal(forced.response.seq, 6);
+  assert.equal("cached" in forced.response, false);
+
+  const afterForce = await env.dispatchMessage(detail);
+  assert.equal(afterForce.response.seq, 6);
+  assert.equal(afterForce.response.cached, true);
+});
+
+test("invalidates cache on githubToken storage change, skips caching errors, and supports clearGraphCache", async () => {
+  let seq = 0;
+  let shouldFail = false;
+  const env = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_tok", loadMode: "auto" },
+    onBuildDependencyGraph: () => {
+      if (shouldFail) return Promise.resolve({ ok: false, error: "boom" });
+      return Promise.resolve({ ok: true, mode: "issue", seq: ++seq });
+    }
+  });
+  const detail = { type: "LOAD_DEPENDENCY_GRAPH", repo: { owner: "o", name: "r", number: "5" } };
+
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 1);
+  env.emitStorageChange({ loadMode: { newValue: "rest" } }, "local");
+  env.emitStorageChange({ githubToken: { newValue: "x" } }, "sync");
+  assert.equal((await env.dispatchMessage(detail)).response.cached, true);
+
+  env.emitStorageChange({ githubToken: { oldValue: "ghp_tok", newValue: "ghp_new" } }, "local");
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 2);
+
+  env.clearGraphCache();
+  shouldFail = true;
+  assert.deepEqual((await env.dispatchMessage(detail)).response, { ok: false, error: "boom" });
+  shouldFail = false;
+  assert.equal((await env.dispatchMessage(detail)).response.seq, 3);
+});
+
+test("pushes progress events via chrome.tabs.sendMessage and tolerates errors and missing APIs", async () => {
+  const env = createBackgroundEnv({
+    initialStorage: { githubToken: "ghp_tok" },
+    onTabSendMessage: (_tabId, msg) => (
+      msg.progress.phase === "issues" ? Promise.reject(new Error("tab gone")) : Promise.resolve()
+    ),
+    onBuildListDependencyGraph: (_repo, _token, options) => {
+      options.onProgress({ phase: "issues", apiMode: "graphql", page: 1, maxPages: 5, loadedCount: 2 });
+      options.onProgress({ phase: "issues_loaded", apiMode: "graphql", listedCount: 2 });
+      return Promise.resolve({ ok: true, mode: "list" });
+    }
+  });
+  const msg = {
+    type: "LOAD_LIST_DEPENDENCY_GRAPH",
+    repo: { owner: "o", name: "r", query: "" },
+    requestId: 7,
+    pageKey: "list:o/r?q="
+  };
+
+  await env.dispatchMessage(msg, { tab: { id: 12 }, frameId: 0 });
+  assert.equal(env.tabMessages.length, 2);
+  assert.deepEqual(env.tabMessages[0], {
+    tabId: 12,
+    options: { frameId: 0 },
+    message: {
+      type: "GRAPH_LOAD_PROGRESS",
+      requestId: 7,
+      pageKey: "list:o/r?q=",
+      progress: { phase: "issues", apiMode: "graphql", page: 1, maxPages: 5, loadedCount: 2 }
+    }
+  });
+
+  // Sync throw from tabs.sendMessage must not break loading.
+  const throwEnv = createBackgroundEnv({
+    onTabSendMessage: () => {
+      throw new Error("receiving end missing");
+    },
+    onBuildListDependencyGraph: (_repo, _token, options) => {
+      options.onProgress({ phase: "issues_loaded", apiMode: "rest", listedCount: 1 });
+      return Promise.resolve({ ok: true, mode: "list" });
+    }
+  });
+  const res = await throwEnv.dispatchMessage(msg, { tab: { id: 9 } });
+  assert.equal(res.response.ok, true);
+  assert.equal(throwEnv.tabMessages[0].options, undefined);
+
+  // Missing sender.tab.id, requestId, chrome.tabs, or storage.onChanged are skipped cleanly.
+  const bareEnv = createBackgroundEnv({ omitTabsApi: true, omitStorageOnChanged: true });
+  await bareEnv.dispatchMessage(msg, { tab: { id: 9 } });
+  await bareEnv.dispatchMessage({ type: "LOAD_LIST_DEPENDENCY_GRAPH", repo: { owner: "o", name: "r", query: "" } }, { tab: { id: 9 } });
+  await bareEnv.dispatchMessage(msg, {});
+  assert.equal(bareEnv.builderCalls.every((call) => call.options.preferGraphql === true), true);
+  assert.equal(bareEnv.tabMessages.length, 0);
+});
+
+test("integrated service worker emits real GraphQL progress, serves cached hits, and bypasses on forceRefresh", async () => {
+  const fetchCalls = [];
+  const env = createBackgroundEnv({
+    loadRealScripts: true,
+    initialNow: Date.parse("2026-12-25T18:00:00.000Z"),
+    initialStorage: { githubToken: "ghp_real", loadMode: "auto" },
+    fetchImpl: createIntegratedGraphqlFetch(fetchCalls)
+  });
+  const msg = {
+    type: "LOAD_LIST_DEPENDENCY_GRAPH",
+    repo: { owner: "octocat", name: "hello-world", query: "" },
+    requestId: 1,
+    pageKey: "list:octocat/hello-world?q="
+  };
+
+  const first = await env.dispatchMessage(msg, { tab: { id: 3 } });
+  assert.equal(first.response.ok, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.deepEqual(
+    env.tabMessages.map((entry) => entry.message.progress.phase),
+    ["issues", "issues_loaded"]
+  );
+
+  env.advanceTime(5000);
+  const second = await env.dispatchMessage(Object.assign({}, msg, { requestId: 2 }), { tab: { id: 3 } });
+  assert.equal(second.response.cached, true);
+  assert.equal(second.response.cacheAgeMs, 5000);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(env.tabMessages.length, 2);
+
+  const forced = await env.dispatchMessage(
+    Object.assign({}, msg, { requestId: 3, forceRefresh: true }),
+    { tab: { id: 3 } }
+  );
+  assert.equal("cached" in forced.response, false);
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(env.tabMessages.length, 4);
 });

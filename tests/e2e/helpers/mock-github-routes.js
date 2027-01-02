@@ -418,11 +418,11 @@ function handleDefaultRest(state, route, request, parsed) {
   return jsonResponse(route, 200, payload);
 }
 
-function handleRestRequest(state, config, route, parsed) {
+async function handleRestRequest(state, config, route, parsed) {
   const request = route.request();
   if (request.method() !== "GET") return handleUnexpected(state, route);
   const spec = resolveOverride(config.restByPath, parsed.pathname, config.restDefault);
-  const override = materializeOverride(spec, { request, parsed });
+  const override = await materializeOverride(spec, { request, parsed });
   if (override) return fulfillOrUnexpected(state, route, request, {}, override);
   return handleDefaultRest(state, route, request, parsed);
 }
@@ -434,13 +434,13 @@ function handleDefaultGraphql(state, route, request, operationName, variables) {
   return jsonResponse(route, 200, result.payload, result.headers);
 }
 
-function handleGraphqlRequest(state, config, route) {
+async function handleGraphqlRequest(state, config, route) {
   const request = route.request();
   if (request.method() !== "POST") return handleUnexpected(state, route);
   const body = parseRequestJson(request);
   const operationName = detectOperationName(body.query);
   const spec = resolveOverride(config.graphqlByOperation, operationName, config.graphqlDefault);
-  const override = materializeOverride(spec, { request, operationName, variables: body.variables });
+  const override = await materializeOverride(spec, { request, operationName, variables: body.variables });
   if (override) {
     return fulfillOrUnexpected(state, route, request, { operationName, variables: body.variables }, override);
   }

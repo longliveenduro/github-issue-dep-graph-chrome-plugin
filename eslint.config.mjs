@@ -35,6 +35,7 @@ export default [
         GhDepGraphApi: "readonly",
         GhDepGraphGraphql: "readonly",
         GhDepGraphBuilder: "readonly",
+        GhDepGraphCache: "readonly",
         GhDepGraphLayout: "readonly",
         GhDepGraphInteraction: "readonly"
       }
@@ -42,6 +43,11 @@ export default [
   },
   {
     files: ["background.js"],
+    rules: {
+      complexity: ["error", { max: 4 }],
+      "max-depth": ["error", 1],
+      "max-nested-callbacks": ["error", 1]
+    },
     languageOptions: {
       globals: {
         chrome: "readonly",
@@ -52,8 +58,23 @@ export default [
         GhDepGraphUrl: "readonly",
         GhDepGraphApi: "readonly",
         GhDepGraphGraphql: "readonly",
-        GhDepGraphBuilder: "readonly"
+        GhDepGraphBuilder: "readonly",
+        GhDepGraphCache: "readonly"
       }
+    }
+  },
+  {
+    files: ["lib/graph-cache.js"],
+    rules: {
+      complexity: ["error", { max: 4 }],
+      "max-depth": ["error", 1],
+      "max-nested-callbacks": ["error", 1]
+    }
+  },
+  {
+    files: ["lib/github-api.js", "lib/github-graphql.js", "lib/graph-builder.js"],
+    rules: {
+      complexity: ["error", { max: 5 }]
     }
   },
   {
