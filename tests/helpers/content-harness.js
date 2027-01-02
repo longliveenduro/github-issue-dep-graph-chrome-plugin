@@ -49,10 +49,16 @@ function createChromeStub(onMessage) {
   let lastError = null;
   const sentMessages = [];
   const pendingRequests = [];
+  const messageListeners = [];
 
   const runtime = {
     get lastError() {
       return lastError;
+    },
+    onMessage: {
+      addListener(listener) {
+        messageListeners.push(listener);
+      }
     },
     sendMessage(message, callback) {
       const serialized = message === undefined ? undefined : JSON.parse(JSON.stringify(message));
@@ -76,7 +82,11 @@ function createChromeStub(onMessage) {
     }
   };
 
-  return { runtime, sentMessages, pendingRequests };
+  function emitRuntimeMessage(message, sender) {
+    for (const listener of messageListeners) listener(message, sender || {}, () => {});
+  }
+
+  return { runtime, sentMessages, pendingRequests, emitRuntimeMessage };
 }
 
 function dispatchNavigationTrigger(win, doc, trigger) {
@@ -148,6 +158,7 @@ function createContentEnv(options) {
     document: doc,
     sentMessages: chromeStub.sentMessages,
     pendingRequests: chromeStub.pendingRequests,
+    emitRuntimeMessage: chromeStub.emitRuntimeMessage,
     getHost,
     getShadow,
     byId,

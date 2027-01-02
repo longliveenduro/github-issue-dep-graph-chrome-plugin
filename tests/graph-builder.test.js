@@ -682,3 +682,131 @@ test("handles REST list summary fallbacks, empty summaries, null tokens, and blo
   assert.equal(graph.truncated, true);
   assert.equal(graph.edges.length, 1);
 });
+
+test("emits progress phases for GraphQL list/detail, REST list/detail, fallback, and ignores throwing callbacks", async () => {
+  const gqlListEvents = [];
+  const gqlListFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes("RepoIssuesPage")) {
+      return jsonResponse({
+        data: {
+          repository: {
+            issues: makeGqlConn([
+              makeGqlIssue("o", "r", 1, { issueDependenciesSummary: makeGqlSummary(1, 1, 0, 0) }),
+              makeGqlIssue("o", "r", 2, { issueDependenciesSummary: makeGqlSummary(1, 1, 0, 0) })
+            ], false, null, { totalCount: 2 })
+          }
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        nodes: body.variables.ids.map((id) => ({
+          __typename: "Issue",
+          id,
+          number: id.endsWith("1") ? 1 : 2,
+          title: id,
+          state: "OPEN",
+          url: "https://github.com/o/r/issues/1",
+          repository: { name: "r", owner: { login: "o" } },
+          blockedBy: makeGqlConn([], false, null)
+        }))
+      }
+    });
+  };
+
+  await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", {
+    fetchImpl: gqlListFetch,
+    batchSize: 1,
+    onProgress: (event) => gqlListEvents.push(event)
+  });
+  assert.deepEqual(
+    gqlListEvents.map((e) => e.phase),
+    ["issues", "issues_loaded", "batches", "batches", "batches"]
+  );
+  assert.deepEqual(
+    gqlListEvents.slice(2).map((e) => `${e.completed}/${e.total}`),
+    ["0/2", "1/2", "2/2"]
+  );
+
+  // REST list fallback after GraphQL error emits fallback + rest progress events.
+  const base = "https://api.github.com/repos/o/r/issues";
+  const fallbackEvents = [];
+  const fallbackFetch = async (url) => {
+    if (url === GRAPHQL_ENDPOINT) {
+      return jsonResponse({ data: null, errors: [{ type: "SERVICE_UNAVAILABLE", message: "down" }] });
+    }
+    if (url === `${base}?state=open&per_page=100`) {
+      return jsonResponse([makeIssue("o", "r", 1, { issue_dependencies_summary: makeSummary(1, 1, 0, 0) })]);
+    }
+    return jsonResponse([]);
+  };
+  await buildListDependencyGraph({ owner: "o", name: "r", query: "" }, "tok", {
+    fetchImpl: fallbackFetch,
+    onProgress: (event) => fallbackEvents.push(event)
+  });
+  assert.deepEqual(
+    fallbackEvents.map((e) => `${e.phase}:${e.apiMode}`),
+    ["fallback:rest", "issues:rest", "issues_loaded:rest", "batches:rest", "batches:rest"]
+  );
+
+  // GraphQL detail emits detail_root and detail_batches.
+  const gqlDetailEvents = [];
+  const gqlDetailFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes("DetailRootIssue")) {
+      return jsonResponse({
+        data: {
+          repository: {
+            issue: makeGqlIssue("o", "r", 1, {
+              blockedBy: makeGqlConn([makeGqlIssue("o", "r", 2)], false, null),
+              blocking: makeGqlConn([], false, null)
+            })
+          }
+        }
+      });
+    }
+    return jsonResponse({
+      data: {
+        nodes: [makeGqlIssue("o", "r", 2, {
+          blockedBy: makeGqlConn([], false, null),
+          blocking: makeGqlConn([], false, null)
+        })]
+      }
+    });
+  };
+  await buildDependencyGraph({ owner: "o", name: "r", number: "1" }, "tok", {
+    fetchImpl: gqlDetailFetch,
+    maxDepth: 2,
+    onProgress: (event) => gqlDetailEvents.push(event)
+  });
+  assert.deepEqual(
+    gqlDetailEvents.map((e) => e.phase),
+    ["detail_root", "detail_batches", "detail_batches"]
+  );
+  assert.equal(gqlDetailEvents[1].depth, 2);
+
+  // REST detail emits detail_root + detail_batches and survives throwing onProgress.
+  const restDetailEvents = [];
+  const restDetailFetch = async (url) => {
+    if (url === `${base}/1`) return jsonResponse(makeIssue("o", "r", 1));
+    return jsonResponse([]);
+  };
+  await buildDependencyGraph({ owner: "o", name: "r", number: "1" }, "", {
+    fetchImpl: restDetailFetch,
+    maxDepth: 2,
+    onProgress: (event) => restDetailEvents.push(event)
+  });
+  assert.deepEqual(
+    restDetailEvents.map((e) => e.phase),
+    ["detail_root", "detail_batches", "detail_batches"]
+  );
+
+  const throwingRes = await buildDependencyGraph({ owner: "o", name: "r", number: "1" }, "", {
+    fetchImpl: restDetailFetch,
+    onProgress: () => {
+      throw new Error("progress sink failed");
+    }
+  });
+  assert.equal(throwingRes.ok, true);
+});

@@ -94,7 +94,9 @@ test("caches loaded graph across panel close/reopen and deduplicates in-flight r
   assert.equal(env.sentMessages.length, 1);
   assert.deepEqual(env.sentMessages[0], {
     type: "LOAD_LIST_DEPENDENCY_GRAPH",
-    repo: { owner: "octocat", name: "hello-world", query: "" }
+    repo: { owner: "octocat", name: "hello-world", query: "" },
+    requestId: 2,
+    pageKey: "list:octocat/hello-world?q="
   });
 
   env.pendingRequests[0].respond(sampleConnectedListResponse());
@@ -199,7 +201,9 @@ test("switches from list mode to detail mode on open panel and hides isolated se
   assert.equal(env.byId("legend-root").hidden, false);
   assert.deepEqual(env.sentMessages[1], {
     type: "LOAD_DEPENDENCY_GRAPH",
-    repo: { owner: "octocat", name: "hello-world", number: "12" }
+    repo: { owner: "octocat", name: "hello-world", number: "12" },
+    requestId: 4,
+    pageKey: "issue:octocat/hello-world#12"
   });
 });
 
@@ -849,4 +853,123 @@ test("uses bounding rect anchor for wheel zoom, guards mouse/focus/key events, a
   await env.navigate("/octocat/hello-world/issues/7", "turbo:load");
   assert.equal(env.getHost(), preExistingHost);
   assert.equal(preShadow.getElementById("panel").getAttribute("data-theme"), "dark");
+});
+
+test("sends forceRefresh on reload and displays cache-hit suffix and combined tooltips", (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  assert.equal("forceRefresh" in env.sentMessages[0], false);
+  env.pendingRequests[0].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "graphql",
+    cached: true,
+    cacheAgeMs: 12400
+  }));
+  assert.match(env.byId("status").textContent, /· Modus: GraphQL-Batch · aus Cache$/);
+  assert.equal(env.byId("status").title, "Aus Kurzzeit-Cache (vor 12 s)");
+
+  env.byId("reload").click();
+  assert.equal(env.sentMessages[1].forceRefresh, true);
+  assert.equal(env.sentMessages[1].requestId, env.sentMessages[0].requestId + 1);
+  env.pendingRequests[1].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "rest",
+    fallbackUsed: true,
+    fallbackReason: "Rate limited",
+    cached: true,
+    cacheAgeMs: -5
+  }));
+  assert.match(env.byId("status").textContent, /· Modus: REST-Fallback \(GraphQL fehlgeschlagen\) · aus Cache$/);
+  assert.equal(env.byId("status").title, "GraphQL-Fehler: Rate limited · Aus Kurzzeit-Cache");
+
+  env.byId("reload").click();
+  env.pendingRequests[2].respond(makeListResponse({
+    nodes: [makeNode(1)],
+    edges: [],
+    apiMode: "graphql"
+  }));
+  assert.doesNotMatch(env.byId("status").textContent, /aus Cache/);
+  assert.equal(env.byId("status").title, "");
+});
+
+test("renders progress updates per phase and ignores stale, late, or unknown progress messages", async (t) => {
+  const env = createManagedEnv(t, {
+    url: "https://github.com/octocat/hello-world/issues"
+  });
+  env.byId("launcher").click();
+  const req1 = env.sentMessages[0];
+
+  const emitProgress = (requestId, pageKey, progress) => {
+    env.emitRuntimeMessage({ type: "GRAPH_LOAD_PROGRESS", requestId, pageKey, progress });
+  };
+
+  env.emitRuntimeMessage(null);
+  env.emitRuntimeMessage({ type: "OTHER_EVENT" });
+  emitProgress(req1.requestId, req1.pageKey, null);
+  emitProgress(req1.requestId, req1.pageKey, { phase: "unknown" });
+  assert.equal(env.byId("status").textContent, "Lade Abhängigkeiten von GitHub …");
+
+  emitProgress(req1.requestId, req1.pageKey, { phase: "issues", page: 2, maxPages: 5, loadedCount: 150 });
+  assert.equal(env.byId("status").textContent, "Lade Issues (Seite 2/5, 150 geladen) …");
+
+  emitProgress(req1.requestId, req1.pageKey, { phase: "issues", page: 3, loadedCount: 200 });
+  assert.equal(env.byId("status").textContent, "Lade Issues (Seite 3, 200 geladen) …");
+
+  emitProgress(req1.requestId, req1.pageKey, { phase: "issues_loaded", listedCount: 26 });
+  assert.equal(env.byId("status").textContent, "26 Issues geladen – prüfe Abhängigkeiten …");
+
+  emitProgress(req1.requestId, req1.pageKey, {
+    phase: "batches",
+    apiMode: "graphql",
+    direction: "blockedBy",
+    listedCount: 26,
+    completed: 1,
+    total: 2
+  });
+  assert.equal(env.byId("status").textContent, "26 Issues geladen · Blocker-Batches 1/2 …");
+
+  emitProgress(req1.requestId, req1.pageKey, {
+    phase: "batches",
+    apiMode: "rest",
+    direction: "blocking",
+    listedCount: 10,
+    completed: 3,
+    total: 4
+  });
+  assert.equal(env.byId("status").textContent, "10 Issues geladen · Blockiert-Abfragen 3/4 …");
+
+  emitProgress(req1.requestId, req1.pageKey, { phase: "detail_root", number: 42 });
+  assert.equal(env.byId("status").textContent, "Issue #42 geladen – lade Abhängigkeiten …");
+
+  emitProgress(req1.requestId, req1.pageKey, {
+    phase: "detail_batches",
+    apiMode: "graphql",
+    depth: 2,
+    maxDepth: 4,
+    completed: 1,
+    total: 3,
+    discoveredCount: 18
+  });
+  assert.equal(env.byId("status").textContent, "Lade Abhängigkeiten (Ebene 2/4 · Batches 1/3 · 18 Issues) …");
+
+  emitProgress(req1.requestId, req1.pageKey, { phase: "fallback" });
+  assert.equal(env.byId("status").textContent, "GraphQL fehlgeschlagen – wechsle zu REST-Fallback …");
+
+  // SPA filter change invalidates request 1 progress immediately.
+  await env.navigate("/octocat/hello-world/issues?q=label%3Abug", "turbo:load");
+  const req2 = env.sentMessages[1];
+  emitProgress(req1.requestId, req1.pageKey, { phase: "issues_loaded", listedCount: 999 });
+  assert.equal(env.byId("status").textContent, "Lade Abhängigkeiten von GitHub …");
+
+  emitProgress(req2.requestId, "list:octocat/hello-world?q=", { phase: "issues_loaded", listedCount: 888 });
+  assert.equal(env.byId("status").textContent, "Lade Abhängigkeiten von GitHub …");
+
+  env.pendingRequests[1].respond(makeListResponse({ nodes: [makeNode(1)], edges: [] }));
+  const finalStatus = env.byId("status").textContent;
+  emitProgress(req2.requestId, req2.pageKey, { phase: "issues_loaded", listedCount: 777 });
+  assert.equal(env.byId("status").textContent, finalStatus);
 });

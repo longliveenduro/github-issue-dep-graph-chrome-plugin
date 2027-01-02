@@ -46,6 +46,7 @@ const EXPECTED_RUNTIME_FILES = [
   "lib/github-api.js",
   "lib/github-graphql.js",
   "lib/graph-builder.js",
+  "lib/graph-cache.js",
   "lib/graph-interaction.js",
   "lib/graph-layout.js",
   "lib/url-parser.js",

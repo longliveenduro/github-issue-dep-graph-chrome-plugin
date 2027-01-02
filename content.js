@@ -549,7 +549,7 @@
     byId("close").addEventListener("click", () => {
       byId("panel").hidden = true;
     });
-    byId("reload").addEventListener("click", loadGraph);
+    byId("reload").addEventListener("click", () => loadGraph({ forceRefresh: true }));
     byId("zoom-out").addEventListener("click", () => zoomByStep(-1));
     byId("zoom-reset").addEventListener("click", resetZoom);
     byId("zoom-in").addEventListener("click", () => zoomByStep(1));
@@ -789,28 +789,37 @@
     return "";
   }
 
-  function formatStatusSummary(response) {
+  function formatStatusSuffixes(response) {
     const modeSuffix = formatLoadModeSuffix(response);
+    const cacheSuffix = response.cached ? " · aus Cache" : "";
     const truncatedSuffix = response.truncated ? " · Darstellung gekürzt (Limit erreicht)" : "";
+    return `${modeSuffix}${cacheSuffix}${truncatedSuffix}`;
+  }
+
+  function formatStatusSummary(response) {
+    const suffixes = formatStatusSuffixes(response);
     if (response.mode === "list") {
-      return `${response.listedCount} Issues im Filter · ${response.connectedCount} im Graphen (${response.contextCount} Kontext) · ${response.isolatedCount} ohne Abhängigkeiten · ${response.edges.length} Kanten${modeSuffix}${truncatedSuffix}`;
+      return `${response.listedCount} Issues im Filter · ${response.connectedCount} im Graphen (${response.contextCount} Kontext) · ${response.isolatedCount} ohne Abhängigkeiten · ${response.edges.length} Kanten${suffixes}`;
     }
     const blockers = response.blockedByCount || 0;
     const blocked = response.blockingCount || 0;
-    return `${response.nodes.length} Issues · ${blockers} blockieren dieses Ticket · ${blocked} werden davon blockiert · ${response.edges.length} Kanten${modeSuffix}${truncatedSuffix}`;
+    return `${response.nodes.length} Issues · ${blockers} blockieren dieses Ticket · ${blocked} werden davon blockiert · ${response.edges.length} Kanten${suffixes}`;
   }
 
-  function buildRequestMessage(page) {
-    if (page.mode === "list") {
-      return {
+  function buildRequestMessage(page, requestId, forceRefresh) {
+    const message = page.mode === "list"
+      ? {
         type: "LOAD_LIST_DEPENDENCY_GRAPH",
         repo: { owner: page.owner, name: page.name, query: page.query }
+      }
+      : {
+        type: "LOAD_DEPENDENCY_GRAPH",
+        repo: { owner: page.owner, name: page.name, number: page.number }
       };
-    }
-    return {
-      type: "LOAD_DEPENDENCY_GRAPH",
-      repo: { owner: page.owner, name: page.name, number: page.number }
-    };
+    message.requestId = requestId;
+    message.pageKey = page.key;
+    if (forceRefresh) message.forceRefresh = true;
+    return message;
   }
 
   function isStaleResponse(requestId, requestKey) {
@@ -827,11 +836,69 @@
     return "";
   }
 
-  function fallbackTooltipFor(response) {
-    if (response.fallbackUsed && response.fallbackReason) {
-      return `GraphQL-Fehler: ${response.fallbackReason}`;
+  function formatCacheAgeTooltip(response) {
+    if (!response.cached) return "";
+    const ageMs = response.cacheAgeMs;
+    if (typeof ageMs === "number" && Number.isFinite(ageMs) && ageMs >= 0) {
+      return `Aus Kurzzeit-Cache (vor ${Math.round(ageMs / 1000)} s)`;
     }
-    return "";
+    return "Aus Kurzzeit-Cache";
+  }
+
+  function statusTooltipFor(response) {
+    const parts = [];
+    if (response.fallbackUsed && response.fallbackReason) {
+      parts.push(`GraphQL-Fehler: ${response.fallbackReason}`);
+    }
+    const cacheTooltip = formatCacheAgeTooltip(response);
+    if (cacheTooltip) parts.push(cacheTooltip);
+    return parts.join(" · ");
+  }
+
+  function batchDirectionLabel(direction) {
+    return direction === "blocking" ? "Blockiert" : "Blocker";
+  }
+
+  function batchUnitLabel(apiMode) {
+    return apiMode === "graphql" ? "Batches" : "Abfragen";
+  }
+
+  const PROGRESS_FORMATTERS = {
+    issues(p) {
+      const pageLabel = p.maxPages ? `${p.page}/${p.maxPages}` : `${p.page}`;
+      return `Lade Issues (Seite ${pageLabel}, ${p.loadedCount} geladen) …`;
+    },
+    issues_loaded(p) {
+      return `${p.listedCount} Issues geladen – prüfe Abhängigkeiten …`;
+    },
+    batches(p) {
+      const dirLabel = batchDirectionLabel(p.direction);
+      const unitLabel = batchUnitLabel(p.apiMode);
+      return `${p.listedCount} Issues geladen · ${dirLabel}-${unitLabel} ${p.completed}/${p.total} …`;
+    },
+    detail_root(p) {
+      return `Issue #${p.number} geladen – lade Abhängigkeiten …`;
+    },
+    detail_batches(p) {
+      const unitLabel = batchUnitLabel(p.apiMode);
+      return `Lade Abhängigkeiten (Ebene ${p.depth}/${p.maxDepth} · ${unitLabel} ${p.completed}/${p.total} · ${p.discoveredCount} Issues) …`;
+    },
+    fallback() {
+      return "GraphQL fehlgeschlagen – wechsle zu REST-Fallback …";
+    }
+  };
+
+  function formatProgressStatus(progress) {
+    if (!progress || typeof progress !== "object") return "";
+    const formatter = PROGRESS_FORMATTERS[progress.phase];
+    return typeof formatter === "function" ? formatter(progress) : "";
+  }
+
+  function handleRuntimeMessage(message) {
+    if (!message || message.type !== "GRAPH_LOAD_PROGRESS") return;
+    if (!loading || isStaleResponse(message.requestId, message.pageKey)) return;
+    const statusText = formatProgressStatus(message.progress);
+    if (statusText) setStatus(statusText);
   }
 
   function handleGraphResponse(requestId, requestKey, response) {
@@ -843,13 +910,14 @@
       return;
     }
     loadedPageKey = activePageKey;
-    setStatus(formatStatusSummary(response), "info", fallbackTooltipFor(response));
+    setStatus(formatStatusSummary(response), "info", statusTooltipFor(response));
     renderGraph(response);
   }
 
-  function loadGraph() {
+  function loadGraph(options) {
     const page = GhDepGraphUrl.parseGitHubPage(location.pathname, location.search);
     if (!page || !shadow || loading) return;
+    const forceRefresh = Boolean(options && options.forceRefresh);
     loading = true;
     activePageKey = page.key;
     const requestKey = page.key;
@@ -857,7 +925,7 @@
     updatePanelChrome(page);
     setStatus("Lade Abhängigkeiten von GitHub …");
 
-    chrome.runtime.sendMessage(buildRequestMessage(page), (response) => {
+    chrome.runtime.sendMessage(buildRequestMessage(page, requestId, forceRefresh), (response) => {
       handleGraphResponse(requestId, requestKey, response);
     });
   }
@@ -916,6 +984,7 @@
     document.addEventListener("turbo:load", scheduleSync);
     document.addEventListener("turbo:render", scheduleSync);
     document.addEventListener("pjax:complete", scheduleSync);
+    chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 
     syncPage();
   }

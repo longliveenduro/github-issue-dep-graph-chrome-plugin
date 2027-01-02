@@ -428,6 +428,10 @@ async function launchExtensionHarness(options = {}) {
       return serviceWorker.evaluate(() => chrome.storage.local.clear());
     }
 
+    function clearGraphCache() {
+      return serviceWorker.evaluate(() => globalThis.clearGraphCache && globalThis.clearGraphCache());
+    }
+
     function readStorage(keys) {
       return serviceWorker.evaluate((requestedKeys) => chrome.storage.local.get(requestedKeys), keys);
     }
@@ -440,6 +444,7 @@ async function launchExtensionHarness(options = {}) {
 
     async function resetState() {
       await clearStorage();
+      await clearGraphCache();
       mock.reset();
       serviceWorkerLogs.length = 0;
     }
@@ -486,6 +491,7 @@ async function launchExtensionHarness(options = {}) {
       openPage,
       openPopup,
       clearStorage,
+      clearGraphCache,
       readStorage,
       resetState,
       closeOpenPages,
